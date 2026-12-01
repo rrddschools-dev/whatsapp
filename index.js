@@ -1312,6 +1312,7 @@ let sock = null;
 let currentQrCode = '';
 let isBotReady = false;
 let isConnecting = false;
+let failCount = 0;
 
 function forceClearAuthFolder() {
     try {
@@ -1549,19 +1550,24 @@ async function startBot(skipRestore = false) {
                 qrcodeTerminal.generate(qr, { small: true });
             }
 
-            if (connection === 'close') {
-                isBotReady = false;
-                isConnecting = false;
-                const statusCode = lastDisconnect?.error?.output?.statusCode;
+           if (connection === 'close') {
+                isBotReady = false;
+                isConnecting = false;
+                failCount++;
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                const reason = lastDisconnect?.error?.message || 'Unknown';
+                console.log(`⚠️ Disconnect (${failCount}/3) | Code: ${statusCode} | Reason: ${reason}`);
 
-                if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
-                    console.log('❌ सेशन समाप्त। नया सेशन बनाया जा रहा है...');
-                    forceClearAuthFolder();
-                    setTimeout(() => startBot(true), 1500);
-                } else {
-                    setTimeout(() => startBot(), 2500);
-                }
-            } else if (connection === 'open') {
+                if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 405 || failCount >= 3) {
+                    console.log('🧹 Purana session kharab hai — khud saaf karke naya QR bana raha hoon...');
+                    failCount = 0;
+                    forceClearAuthFolder();
+                    setTimeout(() => startBot(true), 3000);
+                } else {
+                    setTimeout(() => startBot(), 4000);
+                }
+            } else if (connection === 'open') {
+                failCount = 0;
                 isConnecting = false;
                 currentQrCode = '';
                 isBotReady = true;
