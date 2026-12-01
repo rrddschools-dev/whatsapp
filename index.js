@@ -1,5 +1,5 @@
 const makeWASocket = require('@whiskeysockets/baileys').default;
-const { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion, downloadMediaMessage, generateWAMessageFromContent, proto } = require('@whiskeysockets/baileys');
+const { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, generateWAMessageFromContent, proto } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const qrcodeTerminal = require('qrcode-terminal');
 const QRCode = require('qrcode');
@@ -1512,11 +1512,17 @@ async function startBot(skipRestore = false) {
         if (!skipRestore) await restoreAuthFromSheet();
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
 
-        let latestVersion = [2, 3000, 1017531287];
-        try {
-            const fetched = await fetchLatestBaileysVersion();
-            if (fetched && fetched.version) latestVersion = fetched.version;
-        } catch (e) {}
+        let latestVersion = [2, 3000, 1027934701];
+        try {
+            const fetched = await fetchLatestWaWebVersion();
+            if (fetched && fetched.version) latestVersion = fetched.version;
+        } catch (e) {
+            try {
+                const fb = await fetchLatestBaileysVersion();
+                if (fb && fb.version) latestVersion = fb.version;
+            } catch (e2) {}
+        }
+        console.log('📱 Using WA Web Version:', latestVersion.join('.'));
 
         sock = makeWASocket({
             auth: state,
