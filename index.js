@@ -272,6 +272,36 @@ function saveLidPhoneMapping(lidJid, phone) {
 loadLidPhoneMap();
 
 const app = express();
+app.set('trust proxy', 1);
+const BOOK_ORIGINS = [
+  'https://jrdschool.online',
+  'https://www.jrdschool.online',
+  'https://jrdschool.in',
+  'https://www.jrdschool.in'
+];
+const bookHits = new Map();
+
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/book-')) return next();
+  const o = req.get('origin');
+  if (o && BOOK_ORIGINS.includes(o)) {
+    res.setHeader('Access-Control-Allow-Origin', o);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+
+  const limit = req.path === '/api/book-tts' ? 400 : 20;
+  const k = req.ip + req.path;
+  const now = Date.now();
+  const r = bookHits.get(k) || { n: 0, t: now };
+  if (now - r.t > 60000) { r.n = 0; r.t = now; }
+  r.n++;
+  bookHits.set(k, r);
+  if (r.n > limit) return res.status(429).json({ status: 'ERROR', message: 'Too many requests' });
+  next();
+});
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
@@ -3959,90 +3989,118 @@ app.post('/send-attendance', async (req, res) => {
 const BOOK_TTS_CACHE_DIR = path.join(os.tmpdir(), 'jrd_book_tts_cache');
 if (!fs.existsSync(BOOK_TTS_CACHE_DIR)) fs.mkdirSync(BOOK_TTS_CACHE_DIR, { recursive: true });
 
-// 1. Real Indian Male/Female Neural Voice (Madhur / Prabhat / Swara / Neerja)
-app.get('/api/book-tts', async (req, res) => {
+const BOOK_VOICES = {
+  hi_male: 'hi-IN-MadhurNeural',
+  hi_female: 'hi-IN-SwaraNeural',
+  en_male: 'en-IN-PrabhatNeural',
+  en_female: 'en-IN-NeerjaNeural'
+};
+const bookClean = t => String(t || '').replace(/[*_~`#>]/g, '').replace(/[<&]/g, ' ').replace(/\s+/g, ' ').trim();
+const bookCachePath = (voice, clean) => path.join(BOOK_TTS_CACHE_DIR, crypto.createHash('md5').update(`${voice}|${clean}`).digest('hex') + '.mp3');
+
+let ttsActive = 0;
+const ttsQueue = [];
+async function withTtsSlot(fn) {
+  if (ttsActive >= 3) await new Promise(r => ttsQueue.push(r));
+  ttsActive++;
+  try { return await fn(); } finally {
+    ttsActive--;
+    const n = ttsQueue.shift();
+    if (n) n();
+  }
+}
+
+async function synthMp3(voice, clean) {
+  try {
+    const { EdgeTTS } = await import('edge-tts-universal');
+    const r = await new EdgeTTS(clean, voice).synthesize();
+    const buf = Buffer.from(await r.audio.arrayBuffer());
+    if (buf.length > 500) return buf;
+  } catch (e) { console.warn('edge-tts-universal failed:', e.message); }
+
+  for (let a = 1; a <= 2; a++) {
     try {
-        const rawText = String(req.query.text || '').trim().slice(0, 600);
-        const lang = String(req.query.lang || 'hi').toLowerCase();
-        const gender = String(req.query.gender || 'male').toLowerCase();
-        if (!rawText) return res.status(400).send('Missing text');
-
-        const voiceMap = {
-            'hi_male': 'hi-IN-MadhurNeural',
-            'hi_female': 'hi-IN-SwaraNeural',
-            'en_male': 'en-IN-PrabhatNeural',
-            'en_female': 'en-IN-NeerjaNeural'
-        };
-        const voice = voiceMap[`${lang}_${gender}`] || 'hi-IN-MadhurNeural';
-        const cleanText = rawText
-            .replace(/[*_~`#>]/g, '')
-            .replace(/[<&]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-
-        const hash = crypto.createHash('md5').update(`${voice}|${cleanText}`).digest('hex');
-        const cacheFile = path.join(BOOK_TTS_CACHE_DIR, `${hash}.mp3`);
-
-        if (fs.existsSync(cacheFile)) {
-            res.setHeader('Content-Type', 'audio/mpeg');
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-            return fs.createReadStream(cacheFile).pipe(res);
-        }
-
-        let mp3Buf = null;
-
-        // 1. Primary: edge-tts-universal (no stream-close error)
-        try {
-            const { EdgeTTS } = await import('edge-tts-universal');
-            const tts = new EdgeTTS(cleanText, voice);
-            const result = await tts.synthesize();
-            const buf = Buffer.from(await result.audio.arrayBuffer());
-            if (buf.length > 500) mp3Buf = buf;
-        } catch (e1) {
-            console.warn('⚠️ edge-tts-universal failed, trying MsEdgeTTS:', e1.message);
-        }
-
-        // 2. Fallback: MsEdgeTTS with 2 retries
-        if (!mp3Buf) {
-            for (let attempt = 1; attempt <= 2 && !mp3Buf; attempt++) {
-                try {
-                    const tts = new MsEdgeTTS();
-                    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-                    const out = await tts.toStream(cleanText);
-                    const stream = (out && out.audioStream) ? out.audioStream : out;
-                    const chunks = [];
-                    await new Promise((resolve, reject) => {
-                        const t = setTimeout(() => reject(new Error('TTS timeout')), 15000);
-                        stream.on('data', c => chunks.push(Buffer.from(c)));
-                        stream.on('end', () => { clearTimeout(t); resolve(); });
-                        stream.on('close', () => { clearTimeout(t); resolve(); });
-                        stream.on('error', e => { clearTimeout(t); reject(e); });
-                    });
-                    const buf = Buffer.concat(chunks);
-                    if (buf.length > 500) mp3Buf = buf;
-                } catch (e2) {
-                    if (attempt === 2) throw e2;
-                    await new Promise(r => setTimeout(r, 800));
-                }
-            }
-        }
-
-        if (!mp3Buf) throw new Error('Empty audio generated');
-        try { fs.writeFileSync(cacheFile, mp3Buf); } catch (e) {}
-
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.send(mp3Buf);
-    } catch (err) {
-        console.error('❌ /api/book-tts error:', err.message);
-        return res.status(500).json({ status: 'ERROR', message: err.message });
+      const tts = new MsEdgeTTS();
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const out = await tts.toStream(clean);
+      const stream = out?.audioStream || out;
+      const chunks = [];
+      await new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error('TTS timeout')), 15000);
+        stream.on('data', c => chunks.push(Buffer.from(c)));
+        stream.on('end', () => { clearTimeout(t); res(); });
+        stream.on('close', () => { clearTimeout(t); res(); });
+        stream.on('error', e => { clearTimeout(t); rej(e); });
+      });
+      const buf = Buffer.concat(chunks);
+      if (buf.length > 500) return buf;
+    } catch (e) {
+      if (a === 2) throw e;
+      await new Promise(r => setTimeout(r, 800));
     }
+  }
+  throw new Error('Empty audio generated');
+}
+
+const bookInflight = new Map();
+function ensureBookClip(voice, clean) {
+  const file = bookCachePath(voice, clean);
+  if (fs.existsSync(file)) return Promise.resolve(file);
+  let p = bookInflight.get(file);
+  if (!p) {
+    p = withTtsSlot(async () => {
+      const buf = await synthMp3(voice, clean);
+      const tmp = file + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, file);
+      return file;
+    }).finally(() => bookInflight.delete(file));
+    bookInflight.set(file, p);
+  }
+  return p;
+}
+
+app.get('/api/book-tts', async (req, res) => {
+  try {
+    const clean = bookClean(String(req.query.text || '').slice(0, 600));
+    if (!clean) return res.status(400).send('Missing text');
+    const lang = String(req.query.lang || 'hi').toLowerCase() === 'en' ? 'en' : 'hi';
+    const gender = String(req.query.gender || 'male').toLowerCase() === 'female' ? 'female' : 'male';
+    const file = await ensureBookClip(BOOK_VOICES[`${lang}_${gender}`], clean);
+    res.sendFile(file, {
+      headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=86400' }
+    }, err => { if (err && !res.headersSent) res.status(500).end(); });
+  } catch (err) {
+    console.error('❌ /api/book-tts error:', err.message);
+    res.status(500).json({ status: 'ERROR', message: err.message });
+  }
 });
+
+async function prewarmBookAudio(parsed, mode) {
+  const mainLang = (mode === 'en_spell' || mode === 'sci') ? 'en' : 'hi';
+  const jobs = new Set();
+  const add = (voice, text) => { const c = bookClean(text); if (c) jobs.add(JSON.stringify([voice, c])); };
+  for (const s of parsed.sentences || []) {
+    add(BOOK_VOICES[`${mainLang}_male`], s.text);
+    add(BOOK_VOICES.hi_male, s.hindi_meaning);
+    if (mainLang === 'en') {
+      for (const w of String(s.text || '').split(/\s+/)) {
+        const c = w.replace(/[^a-zA-Z]/g, '');
+        if (!c) continue;
+        add(BOOK_VOICES.en_male, c.length > 1 ? c.toUpperCase().split('').join(', ') + '. ' + c : c);
+      }
+    }
+  }
+  await Promise.all([...jobs].map(j => {
+    const [v, t] = JSON.parse(j);
+    return ensureBookClip(v, t).catch(() => {});
+  }));
+}
 
 // 2. AI Lesson Builder (Hindi Matra Fixer + Sentence-by-Sentence Teaching Script)
 app.post('/api/book-prepare', async (req, res) => {
     try {
-        const rawText = String(req.body?.text || '').trim().slice(0, 6000);
+        const rawText = String(req.body?.text || '').trim().slice(0, 3500);
         const mode = String(req.body?.mode || 'en_spell').trim();
         const title = String(req.body?.title || 'Lesson').trim();
         if (!rawText) return res.status(400).json({ status: 'ERROR', message: 'Text khali hai' });
@@ -4054,7 +4112,7 @@ Title: ${title}
 
 Tasks:
 1. If the input text has broken Hindi/Devanagari matras or extra spaces from PDF extraction (like "क ि त ा ब" or "ह ै"), fix them into clean proper Unicode Hindi/Sanskrit.
-2. Break the lesson into natural short sentences (max 15 sentences).
+2. Cover the ENTIRE input text, one entry per sentence, do not skip or summarize any part.
 3. Return ONLY valid JSON (no markdown, no backticks) in this exact schema:
 {
   "cleaned_text": "full clean text",
@@ -4079,6 +4137,7 @@ ${rawText}`;
                 { role: 'user', content: prompt }
             ],
             temperature: 0.2,
+            max_tokens: 6000,
             response_format: { type: 'json_object' }
         }, {
             headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
@@ -4087,13 +4146,13 @@ ${rawText}`;
 
         const rawJson = aiRes.data?.choices?.[0]?.message?.content || '{}';
         const parsed = JSON.parse(rawJson);
+        setImmediate(() => prewarmBookAudio(parsed, mode).catch(() => {}));
         return res.json({ status: 'SUCCESS', data: parsed });
     } catch (err) {
         console.error('❌ /api/book-prepare error:', err.message);
         return res.status(500).json({ status: 'ERROR', message: err.message });
     }
 });
-
 // 3. Student 1-Tap "Sir, Ye Line Samjha Do" Doubt Solver
 app.post('/api/book-doubt', async (req, res) => {
     try {
