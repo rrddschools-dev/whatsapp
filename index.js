@@ -3989,22 +3989,45 @@ app.get('/api/book-tts', async (req, res) => {
             return fs.createReadStream(cacheFile).pipe(res);
         }
 
-        const tts = new MsEdgeTTS();
-        await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-        const out = await tts.toStream(cleanText);
-        const stream = (out && out.audioStream) ? out.audioStream : out;
+        let mp3Buf = null;
 
-        const chunks = [];
-        await new Promise((resolve, reject) => {
-            const t = setTimeout(() => reject(new Error('TTS timeout')), 20000);
-            stream.on('data', c => chunks.push(Buffer.from(c)));
-            stream.on('end', () => { clearTimeout(t); resolve(); });
-            stream.on('close', () => { clearTimeout(t); resolve(); });
-            stream.on('error', e => { clearTimeout(t); reject(e); });
-        });
+        // 1. Primary: edge-tts-universal (no stream-close error)
+        try {
+            const { EdgeTTS } = await import('edge-tts-universal');
+            const tts = new EdgeTTS(cleanText, voice);
+            const result = await tts.synthesize();
+            const buf = Buffer.from(await result.audio.arrayBuffer());
+            if (buf.length > 500) mp3Buf = buf;
+        } catch (e1) {
+            console.warn('⚠️ edge-tts-universal failed, trying MsEdgeTTS:', e1.message);
+        }
 
-        const mp3Buf = Buffer.concat(chunks);
-        if (mp3Buf.length < 200) throw new Error('Empty audio');
+        // 2. Fallback: MsEdgeTTS with 2 retries
+        if (!mp3Buf) {
+            for (let attempt = 1; attempt <= 2 && !mp3Buf; attempt++) {
+                try {
+                    const tts = new MsEdgeTTS();
+                    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+                    const out = await tts.toStream(cleanText);
+                    const stream = (out && out.audioStream) ? out.audioStream : out;
+                    const chunks = [];
+                    await new Promise((resolve, reject) => {
+                        const t = setTimeout(() => reject(new Error('TTS timeout')), 15000);
+                        stream.on('data', c => chunks.push(Buffer.from(c)));
+                        stream.on('end', () => { clearTimeout(t); resolve(); });
+                        stream.on('close', () => { clearTimeout(t); resolve(); });
+                        stream.on('error', e => { clearTimeout(t); reject(e); });
+                    });
+                    const buf = Buffer.concat(chunks);
+                    if (buf.length > 500) mp3Buf = buf;
+                } catch (e2) {
+                    if (attempt === 2) throw e2;
+                    await new Promise(r => setTimeout(r, 800));
+                }
+            }
+        }
+
+        if (!mp3Buf) throw new Error('Empty audio generated');
         try { fs.writeFileSync(cacheFile, mp3Buf); } catch (e) {}
 
         res.setHeader('Content-Type', 'audio/mpeg');
