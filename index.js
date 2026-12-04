@@ -3953,6 +3953,151 @@ app.post('/send-attendance', async (req, res) => {
         return res.status(500).json({ status: 'error', message: error.toString() });
     }
 });
+// ═══════════════════════════════════════════════════════════════════════════
+// 📖 J.R.D. SMART BOOK STUDIO — NEURAL TTS + AI LESSON BUILDER + DOUBT ENGINE
+// ═══════════════════════════════════════════════════════════════════════════
+const BOOK_TTS_CACHE_DIR = path.join(os.tmpdir(), 'jrd_book_tts_cache');
+if (!fs.existsSync(BOOK_TTS_CACHE_DIR)) fs.mkdirSync(BOOK_TTS_CACHE_DIR, { recursive: true });
+
+// 1. Real Indian Male/Female Neural Voice (Madhur / Prabhat / Swara / Neerja)
+app.get('/api/book-tts', async (req, res) => {
+    try {
+        const rawText = String(req.query.text || '').trim().slice(0, 600);
+        const lang = String(req.query.lang || 'hi').toLowerCase();
+        const gender = String(req.query.gender || 'male').toLowerCase();
+        if (!rawText) return res.status(400).send('Missing text');
+
+        const voiceMap = {
+            'hi_male': 'hi-IN-MadhurNeural',
+            'hi_female': 'hi-IN-SwaraNeural',
+            'en_male': 'en-IN-PrabhatNeural',
+            'en_female': 'en-IN-NeerjaNeural'
+        };
+        const voice = voiceMap[`${lang}_${gender}`] || 'hi-IN-MadhurNeural';
+        const cleanText = rawText
+            .replace(/[*_~`#>]/g, '')
+            .replace(/[<&]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const hash = crypto.createHash('md5').update(`${voice}|${cleanText}`).digest('hex');
+        const cacheFile = path.join(BOOK_TTS_CACHE_DIR, `${hash}.mp3`);
+
+        if (fs.existsSync(cacheFile)) {
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            return fs.createReadStream(cacheFile).pipe(res);
+        }
+
+        const tts = new MsEdgeTTS();
+        await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+        const out = await tts.toStream(cleanText);
+        const stream = (out && out.audioStream) ? out.audioStream : out;
+
+        const chunks = [];
+        await new Promise((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error('TTS timeout')), 20000);
+            stream.on('data', c => chunks.push(Buffer.from(c)));
+            stream.on('end', () => { clearTimeout(t); resolve(); });
+            stream.on('close', () => { clearTimeout(t); resolve(); });
+            stream.on('error', e => { clearTimeout(t); reject(e); });
+        });
+
+        const mp3Buf = Buffer.concat(chunks);
+        if (mp3Buf.length < 200) throw new Error('Empty audio');
+        try { fs.writeFileSync(cacheFile, mp3Buf); } catch (e) {}
+
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(mp3Buf);
+    } catch (err) {
+        console.error('❌ /api/book-tts error:', err.message);
+        return res.status(500).json({ status: 'ERROR', message: err.message });
+    }
+});
+
+// 2. AI Lesson Builder (Hindi Matra Fixer + Sentence-by-Sentence Teaching Script)
+app.post('/api/book-prepare', async (req, res) => {
+    try {
+        const rawText = String(req.body?.text || '').trim().slice(0, 6000);
+        const mode = String(req.body?.mode || 'en_spell').trim();
+        const title = String(req.body?.title || 'Lesson').trim();
+        if (!rawText) return res.status(400).json({ status: 'ERROR', message: 'Text khali hai' });
+        if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
+
+        const prompt = `You are an expert Indian school teacher preparing an interactive audio-visual lesson for students.
+Mode: ${mode} (en_spell = English with spelling & Hindi meaning, hi = Hindi story/lesson with broken matras fixed, sa_hi = Sanskrit with simple Hindi meaning, sci = Science with key terms & Hindi explanation).
+Title: ${title}
+
+Tasks:
+1. If the input text has broken Hindi/Devanagari matras or extra spaces from PDF extraction (like "क ि त ा ब" or "ह ै"), fix them into clean proper Unicode Hindi/Sanskrit.
+2. Break the lesson into natural short sentences (max 15 sentences).
+3. Return ONLY valid JSON (no markdown, no backticks) in this exact schema:
+{
+  "cleaned_text": "full clean text",
+  "sentences": [
+    {
+      "text": "The exact sentence in original language",
+      "hindi_meaning": "Simple warm Hindi explanation a teacher speaks to children (e.g. 'बच्चों, इसका मतलब है...')",
+      "key_words": [
+        { "word": "important word", "spelling": "T - H - I - S (for English) or simple meaning (for Hindi/Sanskrit/Science)", "pronounce": "Hindi phonetic guide like 'दिस'" }
+      ]
+    }
+  ]
+}
+
+Input Text:
+${rawText}`;
+
+        const aiRes = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+            model: GROQ_MODELS[0] || 'llama-3.3-70b-versatile',
+            messages: [
+                { role: 'system', content: 'Return strictly valid JSON only. No markdown fences.' },
+                { role: 'user', content: prompt }
+            ],
+            temperature: 0.2,
+            response_format: { type: 'json_object' }
+        }, {
+            headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+            timeout: 30000
+        });
+
+        const rawJson = aiRes.data?.choices?.[0]?.message?.content || '{}';
+        const parsed = JSON.parse(rawJson);
+        return res.json({ status: 'SUCCESS', data: parsed });
+    } catch (err) {
+        console.error('❌ /api/book-prepare error:', err.message);
+        return res.status(500).json({ status: 'ERROR', message: err.message });
+    }
+});
+
+// 3. Student 1-Tap "Sir, Ye Line Samjha Do" Doubt Solver
+app.post('/api/book-doubt', async (req, res) => {
+    try {
+        const sentence = String(req.body?.sentence || '').trim();
+        const question = String(req.body?.question || 'Is line ko aasaan bhasha me samjha dijiye').trim();
+        const mode = String(req.body?.mode || 'en_spell');
+        if (!sentence) return res.status(400).json({ status: 'ERROR', message: 'Sentence missing' });
+
+        const aiRes = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+            model: GROQ_MODELS[0] || 'llama-3.3-70b-versatile',
+            messages: [
+                { role: 'system', content: 'Tum ek pyaare aur anubhavi Indian school teacher ho. Bachche ko 2-3 chhoti, aasaan Hindi lines me real-life example ke saath samjhao. Koi markdown symbols (*, #) mat lagao.' },
+                { role: 'user', content: `Subject Mode: ${mode}\nLine: "${sentence}"\nStudent Question: ${question}` }
+            ],
+            temperature: 0.35
+        }, {
+            headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+            timeout: 20000
+        });
+
+        const answer = (aiRes.data?.choices?.[0]?.message?.content || '').trim();
+        return res.json({ status: 'SUCCESS', answer });
+    } catch (err) {
+        console.error('❌ /api/book-doubt error:', err.message);
+        return res.status(500).json({ status: 'ERROR', message: err.message });
+    }
+});
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`JRD VIP ERP Bot running on 0.0.0.0:${PORT}`);
