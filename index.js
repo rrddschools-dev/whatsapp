@@ -286,7 +286,7 @@ app.use((req, res, next) => {
     if (!key && req.method === 'GET' && BROWSER_ADMIN_PATHS.has(req.path)) {
         key = String(req.query.key || '').trim();
     }
-
+if (req.path.startsWith('/api/book-')) return next();
     const a = Buffer.from(key);
     const b = Buffer.from(BOT_API_KEY);
     if (!BOT_API_KEY || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
