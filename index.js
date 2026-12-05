@@ -4148,12 +4148,7 @@ app.get('/api/book-tts', async (req, res) => {
     const selectedVoice = ALLOWED_BOOK_VOICES.has(reqVoice)
       ? reqVoice
       : BOOK_VOICES[`${lang}_${gender}`];
-
-    // स्पेलिंग मोड में अकेले 'A' को "अ" की जगह साफ "ए" (Ay) पढ़वाने के लिए
-    if (lang === 'en' && clean === 'A') {
-      clean = 'ey';
-    }
-
+      
     const file = await ensureBookClip(selectedVoice, clean);
     res.sendFile(file, {
       headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=86400' }
@@ -4391,7 +4386,7 @@ app.post('/api/book-pronounce', async (req, res) => {
       messages: [
         {
           role: 'system',
-          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to an object with "p" (exact natural Indian-English pronunciation in Devanagari Hindi) and "m" (very short 1-2 word simple Hindi meaning for school kids, based on context). Examples: {"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"classmate":{"p":"क्लासमेट","m":"सहपाठी"},"together":{"p":"टुगेदर","m":"साथ में"},"select":{"p":"सिलेक्ट","m":"चुनना"}}. No markdown or explanation.'
+          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to {"p":"exact natural Indian-English pronunciation in Devanagari Hindi","m":"very short 1-2 word simple Hindi meaning based on context"}. Never put meaning inside "p" and never put pronunciation inside "m". Examples: {"we":{"p":"वी","m":"हम"},"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"classmate":{"p":"क्लासमेट","m":"सहपाठी"},"then":{"p":"देन","m":"तब"},"together":{"p":"टुगेदर","m":"साथ में"}}. No markdown or explanation.'
         },
         { role: 'user', content: userMsg }
       ],
@@ -4418,5 +4413,10 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`JRD VIP ERP Bot running on 0.0.0.0:${PORT}`);
 });
-
+const HI_LETTER_NAMES = ['ए','बी','सी','डी','ई','एफ','जी','एच','आई','जे','के','एल','एम','एन','ओ','पी','क्यू','आर','एस','टी','यू','वी','डब्ल्यू','एक्स','वाई','ज़ेड'];
+setTimeout(() => {
+  ['hi-IN-SwaraNeural', 'hi-IN-MadhurNeural'].forEach(v => {
+    HI_LETTER_NAMES.forEach(t => ensureBookClip(v, bookClean(t)).catch(() => {}));
+  });
+}, 15000);
 startBot();
