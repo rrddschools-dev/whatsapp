@@ -3995,10 +3995,21 @@ const BOOK_VOICES = {
   en_male: 'en-IN-PrabhatNeural',
   en_female: 'en-IN-NeerjaNeural'
 };
+
+// ✅ चारों फ्रंटएंड वॉइस प्रीसेट्स + हिंदी वॉइस की सुरक्षित व्हाइटलिस्ट
+const ALLOWED_BOOK_VOICES = new Set([
+  'en-IN-NeerjaNeural',
+  'en-IN-PrabhatNeural',
+  'en-GB-SoniaNeural',
+  'en-US-GuyNeural',
+  'hi-IN-SwaraNeural',
+  'hi-IN-MadhurNeural'
+]);
+
 const bookClean = t => String(t || '').replace(/[*_~`#>]/g, '').replace(/[<&]/g, ' ').replace(/\s+/g, ' ').trim();
 const bookCachePath = (voice, clean) => path.join(BOOK_TTS_CACHE_DIR, crypto.createHash('md5').update(`${voice}|${clean}`).digest('hex') + '.mp3');
 
-// 🛡️ Live Auto-Discovery Groq Helper (Zero Hardcoded Model Names + 30 min Cache)
+// 🛡️ Live Auto-Discovery Groq Helper (70B मॉडल को पहली प्राथमिकता + 30 min Cache)
 let cachedBookModels = [];
 let cachedBookModelsAt = 0;
 
@@ -4007,11 +4018,13 @@ async function getLiveBookModels() {
     return cachedBookModels;
   }
   const live = await getAvailableGroqModels_();
-  // Prefer fast/versatile llama or qwen/mixtral chat models first
-  const sorted = live.sort((a, b) => {
-    const score = m => (/llama.*versatile|llama-4|qwen|gemma|mixtral/i.test(m) ? 0 : 1);
-    return score(a) - score(b);
-  });
+  const score = m => {
+    if (/llama-3\.3-70b-versatile/i.test(m)) return 0;
+    if (/llama-4|llama-3\.1-70b|qwen.*32b/i.test(m)) return 1;
+    if (/llama.*versatile|llama-3\.1-8b|mixtral/i.test(m)) return 2;
+    return 3;
+  };
+  const sorted = live.sort((a, b) => score(a) - score(b));
   if (sorted.length) {
     cachedBookModels = sorted;
     cachedBookModelsAt = Date.now();
@@ -4043,6 +4056,7 @@ async function groqBookChat(payload, timeoutMs = 20000) {
   }
   throw lastErr;
 }
+
 let ttsActive = 0;
 const ttsQueue = [];
 async function withTtsSlot(fn) {
@@ -4118,14 +4132,28 @@ function ensureBookClip(voice, clean) {
   }
   return p;
 }
-// 1. Neural Voice Stream
+
+// 1. Neural Voice Stream (चारों वॉइस + सिंगल लेटर उच्चारण सपोर्ट के साथ)
 app.get('/api/book-tts', async (req, res) => {
   try {
-    const clean = bookClean(String(req.query.text || '').slice(0, 600));
+    const rawText = String(req.query.text || '').slice(0, 600);
+    let clean = bookClean(rawText);
     if (!clean) return res.status(400).send('Missing text');
+
     const lang = String(req.query.lang || 'hi').toLowerCase() === 'en' ? 'en' : 'hi';
     const gender = String(req.query.gender || 'male').toLowerCase() === 'female' ? 'female' : 'male';
-    const file = await ensureBookClip(BOOK_VOICES[`${lang}_${gender}`], clean);
+    const reqVoice = String(req.query.voice || '').trim();
+
+    const selectedVoice = ALLOWED_BOOK_VOICES.has(reqVoice)
+      ? reqVoice
+      : BOOK_VOICES[`${lang}_${gender}`];
+
+    // स्पेलिंग मोड में अकेले 'A' को "अ" की जगह साफ "ए" (Ay) पढ़वाने के लिए
+    if (lang === 'en' && clean === 'A') {
+      clean = 'Ay';
+    }
+
+    const file = await ensureBookClip(selectedVoice, clean);
     res.sendFile(file, {
       headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=86400' }
     }, err => { if (err && !res.headersSent) res.status(500).end(); });
@@ -4135,18 +4163,25 @@ app.get('/api/book-tts', async (req, res) => {
   }
 });
 
+// नए लेटर-बाय-लेटर + फुल वर्ड फ्लो के हिसाब से प्री-वॉर्म
 async function prewarmBookAudio(parsed, mode) {
   const mainLang = (mode === 'en_spell' || mode === 'sci') ? 'en' : 'hi';
+  const defaultEnVoice = BOOK_VOICES.en_female;
+  const defaultHiVoice = BOOK_VOICES.hi_female;
   const jobs = new Set();
   const add = (voice, text) => { const c = bookClean(text); if (c) jobs.add(JSON.stringify([voice, c])); };
+
   for (const s of parsed.sentences || []) {
-    add(BOOK_VOICES[`${mainLang}_male`], s.text);
-    add(BOOK_VOICES.hi_male, s.hindi_meaning);
+    add(mainLang === 'en' ? defaultEnVoice : defaultHiVoice, s.text);
+    add(defaultHiVoice, s.hindi_meaning);
     if (mainLang === 'en') {
       for (const w of String(s.text || '').split(/\s+/)) {
         const c = w.replace(/[^a-zA-Z]/g, '');
         if (!c) continue;
-        add(BOOK_VOICES.en_male, c.length > 1 ? c.toUpperCase().split('').join(', ') + '. ' + c : c);
+        add(defaultEnVoice, c);
+        for (const ch of c.toUpperCase().split('')) {
+          add(defaultEnVoice, ch === 'A' ? 'Ay' : ch);
+        }
       }
     }
   }
@@ -4233,7 +4268,7 @@ app.post('/api/book-doubt', async (req, res) => {
   }
 });
 
-// 4. Dynamic English-to-Hindi Exact Pronunciation (Zero Hardcoding)
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Strict Phonetic Accuracy)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
     const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 80) : [];
@@ -4242,15 +4277,25 @@ app.post('/api/book-pronounce', async (req, res) => {
 
     const aiRes = await groqBookChat({
       messages: [
-        { role: 'system', content: 'Return ONLY a valid JSON object mapping each English word (lowercase key) to its exact natural Indian-English pronunciation in Devanagari Hindi script. Example: {"share":"शेयर","select":"सिलेक्ट","classmate":"क्लासमेट","question":"क्वेश्चन"}. No markdown.' },
+        {
+          role: 'system',
+          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to how it is ACTUALLY pronounced in standard Indian English, written cleanly in Devanagari Hindi script. Never do literal letter-by-letter transliteration. Examples: {"our":"आवर","select":"सिलेक्ट","structure":"स्ट्रक्चर","together":"टुगेदर","every":"एवरी","share":"शेयर","classmate":"क्लासमेट","question":"क्वेश्चन","through":"थ्रू","knowledge":"नॉलेज","reading":"रीडिंग","spend":"स्पेंड"}. No markdown or explanation.'
+        },
         { role: 'user', content: JSON.stringify(words) }
       ],
-      temperature: 0.1,
-      max_tokens: 1500,
+      temperature: 0.0,
+      max_tokens: 1800,
       response_format: { type: 'json_object' }
     }, 15000);
 
-    const map = JSON.parse(aiRes.data?.choices?.[0]?.message?.content || '{}');
+    const rawContent = String(aiRes.data?.choices?.[0]?.message?.content || '{}').trim();
+    let map = {};
+    try {
+      map = JSON.parse(rawContent);
+    } catch (e) {
+      const m = rawContent.match(/\{[\s\S]*\}/);
+      if (m) map = JSON.parse(m[0]);
+    }
     return res.json({ status: 'SUCCESS', map });
   } catch (err) {
     console.error('❌ /api/book-pronounce error:', err.response?.data?.error?.message || err.message);
