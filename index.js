@@ -292,7 +292,8 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
 
-  const limit = req.path === '/api/book-tts' ? 400 : 20;
+  const isAudioReq = req.path === '/api/book-tts' || req.path === '/api/book-sentence-audio' || req.path.startsWith('/api/book-audio-file/');
+  const limit = isAudioReq ? 400 : 30;
   const k = req.ip + req.path;
   const now = Date.now();
   const r = bookHits.get(k) || { n: 0, t: now };
@@ -4286,7 +4287,7 @@ async function prewarmBookAudio(parsed, mode) {
         if (!c) continue;
         add(defaultEnVoice, c);
         for (const ch of c.toUpperCase().split('')) {
-          add(defaultEnVoice, ch === 'A' ? 'Ay' : ch);
+         add(defaultEnVoice, ch === 'A' ? 'ey' : ch);
         }
       }
     }
@@ -4374,7 +4375,7 @@ app.post('/api/book-doubt', async (req, res) => {
   }
 });
 
-// 4. Dynamic English-to-Hindi Exact Pronunciation (Context-Aware)
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Context-Aware + Short Meaning)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
     const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 80) : [];
@@ -4390,14 +4391,8 @@ app.post('/api/book-pronounce', async (req, res) => {
       messages: [
         {
           role: 'system',
-          const aiRes = await groqBookChat({
-      messages: [
-        {
-          role: 'system',
           content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to an object with "p" (exact natural Indian-English pronunciation in Devanagari Hindi) and "m" (very short 1-2 word simple Hindi meaning for school kids, based on context). Examples: {"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"classmate":{"p":"क्लासमेट","m":"सहपाठी"},"together":{"p":"टुगेदर","m":"साथ में"},"select":{"p":"सिलेक्ट","m":"चुनना"}}. No markdown or explanation.'
         },
-        { role: 'user', content: userMsg }
-      ],
         { role: 'user', content: userMsg }
       ],
       temperature: 0.0,
