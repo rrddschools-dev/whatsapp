@@ -4390,8 +4390,14 @@ app.post('/api/book-pronounce', async (req, res) => {
       messages: [
         {
           role: 'system',
-          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to its exact natural Indian-English pronunciation in Devanagari Hindi script based on the given sentence context. Never do literal letter-by-letter transliteration. Examples: {"our":"आवर","select":"सिलेक्ट","structure":"स्ट्रक्चर","together":"टुगेदर","every":"एवरी","share":"शेयर","classmate":"क्लासमेट","question":"क्वेश्चन","through":"थ्रू","knowledge":"नॉलेज","reading":"रीडिंग","spend":"स्पेंड"}. No markdown or explanation.'
+          const aiRes = await groqBookChat({
+      messages: [
+        {
+          role: 'system',
+          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to an object with "p" (exact natural Indian-English pronunciation in Devanagari Hindi) and "m" (very short 1-2 word simple Hindi meaning for school kids, based on context). Examples: {"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"classmate":{"p":"क्लासमेट","m":"सहपाठी"},"together":{"p":"टुगेदर","m":"साथ में"},"select":{"p":"सिलेक्ट","m":"चुनना"}}. No markdown or explanation.'
         },
+        { role: 'user', content: userMsg }
+      ],
         { role: 'user', content: userMsg }
       ],
       temperature: 0.0,
