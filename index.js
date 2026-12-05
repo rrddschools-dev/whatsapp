@@ -4054,17 +4054,6 @@ async function withTtsSlot(fn) {
     if (n) n();
   }
 }
-let ttsActive = 0;
-const ttsQueue = [];
-async function withTtsSlot(fn) {
-  if (ttsActive >= 3) await new Promise(r => ttsQueue.push(r));
-  ttsActive++;
-  try { return await fn(); } finally {
-    ttsActive--;
-    const n = ttsQueue.shift();
-    if (n) n();
-  }
-}
 
 async function synthMp3(voice, clean) {
   // 1. Try edge-tts-universal (strict 6s timeout)
