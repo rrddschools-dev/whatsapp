@@ -3984,7 +3984,7 @@ app.post('/send-attendance', async (req, res) => {
     }
 });
 // ═══════════════════════════════════════════════════════════════════════════
-// 📖 J.R.D. SMART BOOK STUDIO — NEURAL TTS + AI LESSON BUILDER + DOUBT ENGINE
+// 📖 J.R.D. SMART BOOK STUDIO — NEURAL TTS + AI LESSON + PRONOUNCE + DOUBT
 // ═══════════════════════════════════════════════════════════════════════════
 const BOOK_TTS_CACHE_DIR = path.join(os.tmpdir(), 'jrd_book_tts_cache');
 if (!fs.existsSync(BOOK_TTS_CACHE_DIR)) fs.mkdirSync(BOOK_TTS_CACHE_DIR, { recursive: true });
@@ -3997,6 +3997,34 @@ const BOOK_VOICES = {
 };
 const bookClean = t => String(t || '').replace(/[*_~`#>]/g, '').replace(/[<&]/g, ' ').replace(/\s+/g, ' ').trim();
 const bookCachePath = (voice, clean) => path.join(BOOK_TTS_CACHE_DIR, crypto.createHash('md5').update(`${voice}|${clean}`).digest('hex') + '.mp3');
+
+// 🛡️ Auto-Fallback Groq Helper (Suga env me purana GROQ_MODEL ho to bhi 404 nahi aayega)
+async function groqBookChat(payload, timeoutMs = 20000) {
+  const candidates = [
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
+    ...GROQ_MODELS
+  ].filter((m, i, a) => m && a.indexOf(m) === i);
+
+  let lastErr;
+  for (const model of candidates) {
+    try {
+      return await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+        ...payload,
+        model
+      }, {
+        headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: timeoutMs
+      });
+    } catch (e) {
+      lastErr = e;
+      const st = e.response?.status;
+      if (st === 404 || st === 400 || st === 429) continue;
+      throw e;
+    }
+  }
+  throw lastErr;
+}
 
 let ttsActive = 0;
 const ttsQueue = [];
@@ -4060,6 +4088,7 @@ function ensureBookClip(voice, clean) {
   return p;
 }
 
+// 1. Neural Voice Stream
 app.get('/api/book-tts', async (req, res) => {
   try {
     const clean = bookClean(String(req.query.text || '').slice(0, 600));
@@ -4099,14 +4128,14 @@ async function prewarmBookAudio(parsed, mode) {
 
 // 2. AI Lesson Builder (Hindi Matra Fixer + Sentence-by-Sentence Teaching Script)
 app.post('/api/book-prepare', async (req, res) => {
-    try {
-        const rawText = String(req.body?.text || '').trim().slice(0, 3500);
-        const mode = String(req.body?.mode || 'en_spell').trim();
-        const title = String(req.body?.title || 'Lesson').trim();
-        if (!rawText) return res.status(400).json({ status: 'ERROR', message: 'Text khali hai' });
-        if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
+  try {
+    const rawText = String(req.body?.text || '').trim().slice(0, 3500);
+    const mode = String(req.body?.mode || 'en_spell').trim();
+    const title = String(req.body?.title || 'Lesson').trim();
+    if (!rawText) return res.status(400).json({ status: 'ERROR', message: 'Text khali hai' });
+    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
 
-        const prompt = `You are an expert Indian school teacher preparing an interactive audio-visual lesson for students.
+    const prompt = `You are an expert Indian school teacher preparing an interactive audio-visual lesson for students.
 Mode: ${mode} (en_spell = English with spelling & Hindi meaning, hi = Hindi story/lesson with broken matras fixed, sa_hi = Sanskrit with simple Hindi meaning, sci = Science with key terms & Hindi explanation).
 Title: ${title}
 
@@ -4130,57 +4159,74 @@ Tasks:
 Input Text:
 ${rawText}`;
 
-        const aiRes = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-            model: GROQ_MODELS[0] || 'llama-3.3-70b-versatile',
-            messages: [
-                { role: 'system', content: 'Return strictly valid JSON only. No markdown fences.' },
-                { role: 'user', content: prompt }
-            ],
-            temperature: 0.2,
-            max_tokens: 6000,
-            response_format: { type: 'json_object' }
-        }, {
-            headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-            timeout: 30000
-        });
+    const aiRes = await groqBookChat({
+      messages: [
+        { role: 'system', content: 'Return strictly valid JSON only. No markdown fences.' },
+        { role: 'user', content: prompt }
+      ],
+      temperature: 0.2,
+      max_tokens: 6000,
+      response_format: { type: 'json_object' }
+    }, 25000);
 
-        const rawJson = aiRes.data?.choices?.[0]?.message?.content || '{}';
-        const parsed = JSON.parse(rawJson);
-        setImmediate(() => prewarmBookAudio(parsed, mode).catch(() => {}));
-        return res.json({ status: 'SUCCESS', data: parsed });
-    } catch (err) {
-        console.error('❌ /api/book-prepare error:', err.message);
-        return res.status(500).json({ status: 'ERROR', message: err.message });
-    }
+    const rawJson = aiRes.data?.choices?.[0]?.message?.content || '{}';
+    const parsed = JSON.parse(rawJson);
+    setImmediate(() => prewarmBookAudio(parsed, mode).catch(() => {}));
+    return res.json({ status: 'SUCCESS', data: parsed });
+  } catch (err) {
+    console.error('❌ /api/book-prepare error:', err.response?.data?.error?.message || err.message);
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
 });
+
 // 3. Student 1-Tap "Sir, Ye Line Samjha Do" Doubt Solver
 app.post('/api/book-doubt', async (req, res) => {
-    try {
-        const sentence = String(req.body?.sentence || '').trim();
-        const question = String(req.body?.question || 'Is line ko aasaan bhasha me samjha dijiye').trim();
-        const mode = String(req.body?.mode || 'en_spell');
-        if (!sentence) return res.status(400).json({ status: 'ERROR', message: 'Sentence missing' });
+  try {
+    const sentence = String(req.body?.sentence || '').trim();
+    const question = String(req.body?.question || 'Is line ko aasaan bhasha me samjha dijiye').trim();
+    const mode = String(req.body?.mode || 'en_spell');
+    if (!sentence) return res.status(400).json({ status: 'ERROR', message: 'Sentence missing' });
 
-        const aiRes = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-            model: GROQ_MODELS[0] || 'llama-3.3-70b-versatile',
-            messages: [
-                { role: 'system', content: 'Tum ek pyaare aur anubhavi Indian school teacher ho. Bachche ko 2-3 chhoti, aasaan Hindi lines me real-life example ke saath samjhao. Koi markdown symbols (*, #) mat lagao.' },
-                { role: 'user', content: `Subject Mode: ${mode}\nLine: "${sentence}"\nStudent Question: ${question}` }
-            ],
-            temperature: 0.35
-        }, {
-            headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-            timeout: 20000
-        });
+    const aiRes = await groqBookChat({
+      messages: [
+        { role: 'system', content: 'Tum ek pyaare aur anubhavi Indian school teacher ho. Bachche ko 2-3 chhoti, aasaan Hindi lines me real-life example ke saath samjhao. Koi markdown symbols (*, #) mat lagao.' },
+        { role: 'user', content: `Subject Mode: ${mode}\nLine: "${sentence}"\nStudent Question: ${question}` }
+      ],
+      temperature: 0.35
+    }, 15000);
 
-        const answer = (aiRes.data?.choices?.[0]?.message?.content || '').trim();
-        return res.json({ status: 'SUCCESS', answer });
-    } catch (err) {
-        console.error('❌ /api/book-doubt error:', err.message);
-        return res.status(500).json({ status: 'ERROR', message: err.message });
-    }
+    const answer = (aiRes.data?.choices?.[0]?.message?.content || '').trim();
+    return res.json({ status: 'SUCCESS', answer });
+  } catch (err) {
+    console.error('❌ /api/book-doubt error:', err.response?.data?.error?.message || err.message);
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
 });
-const PORT = process.env.PORT || 3000;
+
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Zero Hardcoding)
+app.post('/api/book-pronounce', async (req, res) => {
+  try {
+    const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 80) : [];
+    if (!words.length) return res.json({ status: 'SUCCESS', map: {} });
+    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
+
+    const aiRes = await groqBookChat({
+      messages: [
+        { role: 'system', content: 'Return ONLY a valid JSON object mapping each English word (lowercase key) to its exact natural Indian-English pronunciation in Devanagari Hindi script. Example: {"share":"शेयर","select":"सिलेक्ट","classmate":"क्लासमेट","question":"क्वेश्चन"}. No markdown.' },
+        { role: 'user', content: JSON.stringify(words) }
+      ],
+      temperature: 0.1,
+      max_tokens: 1500,
+      response_format: { type: 'json_object' }
+    }, 15000);
+
+    const map = JSON.parse(aiRes.data?.choices?.[0]?.message?.content || '{}');
+    return res.json({ status: 'SUCCESS', map });
+  } catch (err) {
+    console.error('❌ /api/book-pronounce error:', err.response?.data?.error?.message || err.message);
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`JRD VIP ERP Bot running on 0.0.0.0:${PORT}`);
 });
