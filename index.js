@@ -4150,7 +4150,7 @@ app.get('/api/book-tts', async (req, res) => {
 
     // स्पेलिंग मोड में अकेले 'A' को "अ" की जगह साफ "ए" (Ay) पढ़वाने के लिए
     if (lang === 'en' && clean === 'A') {
-      clean = 'Ay';
+      clean = 'ey';
     }
 
     const file = await ensureBookClip(selectedVoice, clean);
@@ -4162,7 +4162,113 @@ app.get('/api/book-tts', async (req, res) => {
     res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
+async function synthSentenceWithTimings(voice, clean) {
+  const hash = crypto.createHash('md5').update(`sent|${voice}|${clean}`).digest('hex');
+  const mp3File = path.join(BOOK_TTS_CACHE_DIR, `${hash}.mp3`);
+  const metaFile = path.join(BOOK_TTS_CACHE_DIR, `${hash}.json`);
 
+  if (fs.existsSync(mp3File) && fs.existsSync(metaFile)) {
+    return { hash, words: JSON.parse(fs.readFileSync(metaFile, 'utf8')) };
+  }
+
+  let mp3Buf = null;
+  const words = [];
+
+  // Primary: MsEdgeTTS with WordBoundary Timestamps
+  try {
+    const tts = new MsEdgeTTS();
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
+      wordBoundaryEnabled: true
+    });
+    const out = await tts.toStream(clean);
+    const audioStream = out?.audioStream || out;
+    const metaStream = out?.metadataStream;
+
+    const audioChunks = [];
+    const metaPromises = [];
+
+    if (metaStream) {
+      metaPromises.push(new Promise((res) => {
+        metaStream.on('data', (chunk) => {
+          try {
+            const parsed = JSON.parse(chunk.toString('utf8'));
+            const list = parsed?.Metadata || [];
+            for (const m of list) {
+              if (m.Type === 'WordBoundary' && m.Data) {
+                const startMs = Math.round((m.Data.Offset || 0) / 10000);
+                const durMs = Math.round((m.Data.Duration || 0) / 10000);
+                words.push({
+                  text: m.Data.text?.Text || '',
+                  startMs,
+                  endMs: startMs + durMs
+                });
+              }
+            }
+          } catch (e) {}
+        });
+        metaStream.on('end', res);
+        metaStream.on('close', res);
+        metaStream.on('error', res);
+      }));
+    }
+
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('Sentence TTS timeout')), 8000);
+      audioStream.on('data', c => audioChunks.push(Buffer.from(c)));
+      audioStream.on('end', () => { clearTimeout(t); res(); });
+      audioStream.on('close', () => { clearTimeout(t); res(); });
+      audioStream.on('error', e => { clearTimeout(t); rej(e); });
+    });
+
+    await Promise.all(metaPromises);
+    const buf = Buffer.concat(audioChunks);
+    if (buf.length > 500) mp3Buf = buf;
+  } catch (e) {
+    console.warn('Sentence boundary TTS fallback:', e.message);
+  }
+
+  // Fallback agar boundary TTS fail ho
+  if (!mp3Buf) {
+    mp3Buf = await synthMp3(voice, clean);
+  }
+
+  fs.writeFileSync(mp3File, mp3Buf);
+  fs.writeFileSync(metaFile, JSON.stringify(words));
+  return { hash, words };
+}
+
+// Full-sentence audio + timestamps endpoint
+app.post('/api/book-sentence-audio', async (req, res) => {
+  try {
+    const clean = bookClean(String(req.body?.text || '').slice(0, 600));
+    if (!clean) return res.status(400).json({ status: 'ERROR', message: 'Missing text' });
+
+    const lang = String(req.body?.lang || 'en').toLowerCase() === 'en' ? 'en' : 'hi';
+    const gender = String(req.body?.gender || 'female').toLowerCase() === 'female' ? 'female' : 'male';
+    const reqVoice = String(req.body?.voice || '').trim();
+    const selectedVoice = ALLOWED_BOOK_VOICES.has(reqVoice) ? reqVoice : BOOK_VOICES[`${lang}_${gender}`];
+
+    const data = await withTtsSlot(() => synthSentenceWithTimings(selectedVoice, clean));
+    return res.json({
+      status: 'SUCCESS',
+      audioUrl: `/api/book-audio-file/${data.hash}.mp3`,
+      words: data.words
+    });
+  } catch (err) {
+    console.error('❌ /api/book-sentence-audio error:', err.message);
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// Cached MP3 file serve karne ka route
+app.get('/api/book-audio-file/:file', (req, res) => {
+  const safe = String(req.params.file || '').replace(/[^a-f0-9.]/gi, '');
+  const fullPath = path.join(BOOK_TTS_CACHE_DIR, safe);
+  if (!fs.existsSync(fullPath)) return res.status(404).end();
+  res.sendFile(fullPath, {
+    headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=86400' }
+  });
+});
 // नए लेटर-बाय-लेटर + फुल वर्ड फ्लो के हिसाब से प्री-वॉर्म
 async function prewarmBookAudio(parsed, mode) {
   const mainLang = (mode === 'en_spell' || mode === 'sci') ? 'en' : 'hi';
@@ -4268,20 +4374,25 @@ app.post('/api/book-doubt', async (req, res) => {
   }
 });
 
-// 4. Dynamic English-to-Hindi Exact Pronunciation (Strict Phonetic Accuracy)
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Context-Aware)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
     const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 80) : [];
+    const contextText = String(req.body?.context || '').slice(0, 1500);
     if (!words.length) return res.json({ status: 'SUCCESS', map: {} });
     if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
+
+    const userMsg = contextText
+      ? `Context Paragraph:\n"${contextText}"\n\nWords to pronounce:\n${JSON.stringify(words)}`
+      : JSON.stringify(words);
 
     const aiRes = await groqBookChat({
       messages: [
         {
           role: 'system',
-          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to how it is ACTUALLY pronounced in standard Indian English, written cleanly in Devanagari Hindi script. Never do literal letter-by-letter transliteration. Examples: {"our":"आवर","select":"सिलेक्ट","structure":"स्ट्रक्चर","together":"टुगेदर","every":"एवरी","share":"शेयर","classmate":"क्लासमेट","question":"क्वेश्चन","through":"थ्रू","knowledge":"नॉलेज","reading":"रीडिंग","spend":"स्पेंड"}. No markdown or explanation.'
+          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to its exact natural Indian-English pronunciation in Devanagari Hindi script based on the given sentence context. Never do literal letter-by-letter transliteration. Examples: {"our":"आवर","select":"सिलेक्ट","structure":"स्ट्रक्चर","together":"टुगेदर","every":"एवरी","share":"शेयर","classmate":"क्लासमेट","question":"क्वेश्चन","through":"थ्रू","knowledge":"नॉलेज","reading":"रीडिंग","spend":"स्पेंड"}. No markdown or explanation.'
         },
-        { role: 'user', content: JSON.stringify(words) }
+        { role: 'user', content: userMsg }
       ],
       temperature: 0.0,
       max_tokens: 1800,
@@ -4302,7 +4413,6 @@ app.post('/api/book-pronounce', async (req, res) => {
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
-
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`JRD VIP ERP Bot running on 0.0.0.0:${PORT}`);
