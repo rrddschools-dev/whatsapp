@@ -3998,13 +3998,31 @@ const BOOK_VOICES = {
 const bookClean = t => String(t || '').replace(/[*_~`#>]/g, '').replace(/[<&]/g, ' ').replace(/\s+/g, ' ').trim();
 const bookCachePath = (voice, clean) => path.join(BOOK_TTS_CACHE_DIR, crypto.createHash('md5').update(`${voice}|${clean}`).digest('hex') + '.mp3');
 
-// 🛡️ Auto-Fallback Groq Helper (Suga env me purana GROQ_MODEL ho to bhi 404 nahi aayega)
+// 🛡️ Live Auto-Discovery Groq Helper (Zero Hardcoded Model Names + 30 min Cache)
+let cachedBookModels = [];
+let cachedBookModelsAt = 0;
+
+async function getLiveBookModels() {
+  if (cachedBookModels.length && (Date.now() - cachedBookModelsAt < 30 * 60 * 1000)) {
+    return cachedBookModels;
+  }
+  const live = await getAvailableGroqModels_();
+  // Prefer fast/versatile llama or qwen/mixtral chat models first
+  const sorted = live.sort((a, b) => {
+    const score = m => (/llama.*versatile|llama-4|qwen|gemma|mixtral/i.test(m) ? 0 : 1);
+    return score(a) - score(b);
+  });
+  if (sorted.length) {
+    cachedBookModels = sorted;
+    cachedBookModelsAt = Date.now();
+    console.log('🤖 Active Groq Book Models:', sorted.slice(0, 5).join(', '));
+  }
+  return cachedBookModels;
+}
+
 async function groqBookChat(payload, timeoutMs = 20000) {
-  const candidates = [
-    'llama-3.3-70b-versatile',
-    'llama-3.1-8b-instant',
-    ...GROQ_MODELS
-  ].filter((m, i, a) => m && a.indexOf(m) === i);
+  const candidates = await getLiveBookModels();
+  if (!candidates.length) throw new Error('Koi bhi active Groq chat model nahi mila');
 
   let lastErr;
   for (const model of candidates) {
@@ -4025,19 +4043,6 @@ async function groqBookChat(payload, timeoutMs = 20000) {
   }
   throw lastErr;
 }
-
-let ttsActive = 0;
-const ttsQueue = [];
-async function withTtsSlot(fn) {
-  if (ttsActive >= 3) await new Promise(r => ttsQueue.push(r));
-  ttsActive++;
-  try { return await fn(); } finally {
-    ttsActive--;
-    const n = ttsQueue.shift();
-    if (n) n();
-  }
-}
-
 async function synthMp3(voice, clean) {
   try {
     const { EdgeTTS } = await import('edge-tts-universal');
