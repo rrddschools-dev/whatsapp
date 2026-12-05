@@ -4227,6 +4227,8 @@ app.post('/api/book-pronounce', async (req, res) => {
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
+
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`JRD VIP ERP Bot running on 0.0.0.0:${PORT}`);
 });
