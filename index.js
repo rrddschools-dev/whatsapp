@@ -4043,6 +4043,17 @@ async function groqBookChat(payload, timeoutMs = 20000) {
   }
   throw lastErr;
 }
+let ttsActive = 0;
+const ttsQueue = [];
+async function withTtsSlot(fn) {
+  if (ttsActive >= 3) await new Promise(r => ttsQueue.push(r));
+  ttsActive++;
+  try { return await fn(); } finally {
+    ttsActive--;
+    const n = ttsQueue.shift();
+    if (n) n();
+  }
+}
 async function synthMp3(voice, clean) {
   try {
     const { EdgeTTS } = await import('edge-tts-universal');
