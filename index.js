@@ -4071,18 +4071,22 @@ async function withTtsSlot(fn) {
 }
 
 async function synthMp3(voice, clean) {
-  // 1. Try edge-tts-universal (strict 6s timeout)
-  try {
-    const { EdgeTTS } = await import('edge-tts-universal');
-    const r = await Promise.race([
-      new EdgeTTS(clean, voice).synthesize(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('edge-tts-universal timeout')), 6000))
-    ]);
-    const buf = Buffer.from(await r.audio.arrayBuffer());
-    if (buf.length > 500) return buf;
-  } catch (e) { console.warn('edge-tts-universal failed:', e.message); }
+  // 1. Primary: edge-tts-universal (8s timeout)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const { EdgeTTS } = await import('edge-tts-universal');
+      const r = await Promise.race([
+        new EdgeTTS(clean, voice).synthesize(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('edge-tts-universal timeout')), 8000))
+      ]);
+      const buf = Buffer.from(await r.audio.arrayBuffer());
+      if (buf.length > 500) return buf;
+    } catch (e) {
+      console.warn(`edge-tts-universal attempt ${attempt} failed:`, e.message);
+    }
+  }
 
-  // 2. Try MsEdgeTTS (strict 6s timeout)
+  // 2. Secondary: MsEdgeTTS (same neural voice, 8s timeout)
   try {
     const tts = new MsEdgeTTS();
     await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
@@ -4090,7 +4094,7 @@ async function synthMp3(voice, clean) {
     const stream = out?.audioStream || out;
     const chunks = [];
     await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('MsEdgeTTS timeout')), 6000);
+      const t = setTimeout(() => rej(new Error('MsEdgeTTS timeout')), 8000);
       stream.on('data', c => chunks.push(Buffer.from(c)));
       stream.on('end', () => { clearTimeout(t); res(); });
       stream.on('close', () => { clearTimeout(t); res(); });
@@ -4098,42 +4102,12 @@ async function synthMp3(voice, clean) {
     });
     const buf = Buffer.concat(chunks);
     if (buf.length > 500) return buf;
-  } catch (e) { console.warn('MsEdgeTTS failed:', e.message); }
-
-  // 3. Fast Backup TTS (prevents 504 Gateway Timeout on cloud IPs)
-  try {
-    const tl = String(voice || '').startsWith('en-') ? 'en-IN' : 'hi';
-    const gUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${encodeURIComponent(clean.slice(0, 200))}`;
-    const gRes = await axios.get(gUrl, {
-      responseType: 'arraybuffer',
-      timeout: 6000,
-      headers: { 'User-Agent': 'Mozilla/5.0' }
-    });
-    const buf = Buffer.from(gRes.data);
-    if (buf.length > 500) return buf;
-  } catch (e) { console.warn('Backup TTS failed:', e.message); }
-
-  throw new Error('All TTS providers failed');
-}
-
-const bookInflight = new Map();
-function ensureBookClip(voice, clean) {
-  const file = bookCachePath(voice, clean);
-  if (fs.existsSync(file)) return Promise.resolve(file);
-  let p = bookInflight.get(file);
-  if (!p) {
-    p = withTtsSlot(async () => {
-      const buf = await synthMp3(voice, clean);
-      const tmp = file + '.' + process.pid + '.tmp';
-      fs.writeFileSync(tmp, buf);
-      fs.renameSync(tmp, file);
-      return file;
-    }).finally(() => bookInflight.delete(file));
-    bookInflight.set(file, p);
+  } catch (e) {
+    console.warn('MsEdgeTTS failed:', e.message);
   }
-  return p;
-}
 
+  throw new Error('Neural TTS unavailable right now');
+}
 // 1. Neural Voice Stream (चारों वॉइस + सिंगल लेटर उच्चारण सपोर्ट के साथ)
 app.get('/api/book-tts', async (req, res) => {
   try {
