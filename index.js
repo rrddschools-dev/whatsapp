@@ -4108,6 +4108,23 @@ async function synthMp3(voice, clean) {
 
   throw new Error('Neural TTS unavailable right now');
 }
+const bookInflight = new Map();
+function ensureBookClip(voice, clean) {
+  const file = bookCachePath(voice, clean);
+  if (fs.existsSync(file)) return Promise.resolve(file);
+  let p = bookInflight.get(file);
+  if (!p) {
+    p = withTtsSlot(async () => {
+      const buf = await synthMp3(voice, clean);
+      const tmp = file + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, file);
+      return file;
+    }).finally(() => bookInflight.delete(file));
+    bookInflight.set(file, p);
+  }
+  return p;
+}
 // 1. Neural Voice Stream (चारों वॉइस + सिंगल लेटर उच्चारण सपोर्ट के साथ)
 app.get('/api/book-tts', async (req, res) => {
   try {
