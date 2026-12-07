@@ -292,8 +292,13 @@ app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
 
-  const isAudioReq = req.path === '/api/book-tts' || req.path === '/api/book-sentence-audio' || req.path.startsWith('/api/book-audio-file/');
-  const limit = isAudioReq ? 400 : 30;
+ const isAudioReq = req.path === '/api/book-tts'
+    || req.path === '/api/book-sentence-audio'
+    || req.path === '/api/book-translate'
+    || req.path === '/api/book-translate-batch'
+    || req.path === '/api/book-pronounce'
+    || req.path.startsWith('/api/book-audio-file/');
+  const limit = isAudioReq ? 400 : 40;
   const k = req.ip + req.path;
   const now = Date.now();
   const r = bookHits.get(k) || { n: 0, t: now };
@@ -4035,24 +4040,31 @@ async function getLiveBookModels() {
 }
 
 async function groqBookChat(payload, timeoutMs = 20000) {
-  const candidates = await getLiveBookModels();
+  const rawCandidates = await getLiveBookModels();
+  const candidates = rawCandidates.filter(m => !/guard|whisper|audio|tts|embed|vision|safeguard/i.test(m));
   if (!candidates.length) throw new Error('Koi bhi active Groq chat model nahi mila');
 
   let lastErr;
   for (const model of candidates) {
-    try {
-      return await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-        ...payload,
-        model
-      }, {
-        headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: timeoutMs
-      });
-    } catch (e) {
-      lastErr = e;
-      const st = e.response?.status;
-      if (st === 404 || st === 400 || st === 429) continue;
-      throw e;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+          ...payload,
+          model
+        }, {
+          headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+          timeout: timeoutMs
+        });
+      } catch (e) {
+        lastErr = e;
+        const st = e.response?.status;
+        if (st === 429 && attempt === 1) {
+          await new Promise(r => setTimeout(r, 700));
+          continue;
+        }
+        if (st === 404 || st === 400 || st === 429 || st === 503) break;
+        throw e;
+      }
     }
   }
   throw lastErr;
@@ -4361,7 +4373,18 @@ app.post('/api/book-doubt', async (req, res) => {
   }
 });
 
-// 4. Dynamic English-to-Hindi Exact Pronunciation (Context-Aware + Short Meaning)
+// 🚀 In-Memory Server Cache (Presentation & Multi-Student Instant Speed)
+const BOOK_PRON_CACHE = new Map();
+const BOOK_TRANS_CACHE = new Map();
+
+function setBoundedCache(map, key, val, maxSize = 3000) {
+  map.set(key, val);
+  if (map.size > maxSize) {
+    map.delete(map.keys().next().value);
+  }
+}
+
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Cached + Context-Aware)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
     const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 80) : [];
@@ -4369,15 +4392,31 @@ app.post('/api/book-pronounce', async (req, res) => {
     if (!words.length) return res.json({ status: 'SUCCESS', map: {} });
     if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
 
+    const resultMap = {};
+    const missingWords = [];
+    for (const rawW of words) {
+      const k = String(rawW || '').replace(/[^a-zA-Z]/g, '').toLowerCase();
+      if (!k) continue;
+      if (BOOK_PRON_CACHE.has(k)) {
+        resultMap[k] = BOOK_PRON_CACHE.get(k);
+      } else if (!missingWords.includes(k)) {
+        missingWords.push(k);
+      }
+    }
+
+    if (!missingWords.length) {
+      return res.json({ status: 'SUCCESS', map: resultMap, cached: true });
+    }
+
     const userMsg = contextText
-      ? `Context Paragraph:\n"${contextText}"\n\nWords to pronounce:\n${JSON.stringify(words)}`
-      : JSON.stringify(words);
+      ? `Context Paragraph:\n"${contextText}"\n\nWords to pronounce:\n${JSON.stringify(missingWords)}`
+      : JSON.stringify(missingWords);
 
     const aiRes = await groqBookChat({
       messages: [
         {
           role: 'system',
-          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to {"p":"exact natural Indian-English pronunciation in Devanagari Hindi","m":"very short 1-2 word simple Hindi meaning based on context"}. Never put meaning inside "p" and never put pronunciation inside "m". Examples: {"we":{"p":"वी","m":"हम"},"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"classmate":{"p":"क्लासमेट","m":"सहपाठी"},"then":{"p":"देन","m":"तब"},"together":{"p":"टुगेदर","m":"साथ में"}}. No markdown or explanation.'
+          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to {"p":"exact natural Indian-English pronunciation in Devanagari Hindi","m":"very short 1-2 word simple Hindi meaning based on context"}. Never put meaning inside "p" and never put pronunciation inside "m". Examples: {"we":{"p":"वी","m":"हम"},"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"they":{"p":"दे","m":"वे"}}. No markdown or explanation.'
         },
         { role: 'user', content: userMsg }
       ],
@@ -4387,16 +4426,142 @@ app.post('/api/book-pronounce', async (req, res) => {
     }, 15000);
 
     const rawContent = String(aiRes.data?.choices?.[0]?.message?.content || '{}').trim();
-    let map = {};
+    let freshMap = {};
     try {
-      map = JSON.parse(rawContent);
+      freshMap = JSON.parse(rawContent);
     } catch (e) {
       const m = rawContent.match(/\{[\s\S]*\}/);
-      if (m) map = JSON.parse(m[0]);
+      if (m) freshMap = JSON.parse(m[0]);
     }
-    return res.json({ status: 'SUCCESS', map });
+
+    for (const [k, v] of Object.entries(freshMap || {})) {
+      const lk = String(k || '').toLowerCase();
+      if (lk && v && typeof v === 'object' && v.p) {
+        const cleanEntry = { p: String(v.p).trim(), m: String(v.m || '').trim() };
+        resultMap[lk] = cleanEntry;
+        setBoundedCache(BOOK_PRON_CACHE, lk, cleanEntry, 5000);
+      }
+    }
+
+    return res.json({ status: 'SUCCESS', map: resultMap });
   } catch (err) {
     console.error('❌ /api/book-pronounce error:', err.response?.data?.error?.message || err.message);
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// 5A. Pure 1-to-1 Batch Devanagari Translation (1 API call for full page + Cache)
+app.post('/api/book-translate-batch', async (req, res) => {
+  try {
+    const rawLines = Array.isArray(req.body?.lines) ? req.body.lines : [];
+    const mode = String(req.body?.mode || 'en_spell');
+    const lines = rawLines.slice(0, 40).map(l => String(l || '').trim().slice(0, 500));
+    if (!lines.length) return res.status(400).json({ status: 'ERROR', message: 'Lines missing' });
+    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
+
+    const out = new Array(lines.length).fill('');
+    const missingIdx = [];
+    lines.forEach((line, i) => {
+      const ck = `${mode}|${line}`;
+      if (!line) out[i] = '';
+      else if (BOOK_TRANS_CACHE.has(ck)) out[i] = BOOK_TRANS_CACHE.get(ck);
+      else missingIdx.push(i);
+    });
+
+    if (!missingIdx.length) {
+      return res.json({ status: 'SUCCESS', translations: out, cached: true });
+    }
+
+    const srcLang = mode === 'sa_hi' ? 'Sanskrit' : 'English';
+    const numbered = missingIdx.map((origI, pos) => `${pos + 1}. ${lines[origI]}`).join('\n');
+
+    const aiRes = await groqBookChat({
+      messages: [
+        {
+          role: 'system',
+          content: `You are a strict ${srcLang}-to-Hindi textbook translator.
+Translate each numbered line into natural, accurate, pure Devanagari Hindi (देवनागरी हिंदी).
+STRICT RULES:
+1. Return ONLY a valid JSON object: {"translations": ["लाइन 1 का हिंदी अनुवाद", "लाइन 2 का हिंदी अनुवाद"]}
+2. The "translations" array MUST have the exact same length (${missingIdx.length}) and order as the input lines.
+3. Translate ONLY the line itself (1 line in -> 1 Hindi line out). NEVER add explanations, examples, lessons, prefixes ("Translation:", "Meaning:", "अर्थ:"), or English/Hinglish words.
+4. Keep titles/headings short and accurate in Devanagari (e.g., "12 Maheshwar" -> "12 महेश्वर").
+5. Output strictly in Devanagari script.`
+        },
+        { role: 'user', content: numbered }
+      ],
+      temperature: 0.0,
+      max_tokens: 2200,
+      response_format: { type: 'json_object' }
+    }, 25000);
+
+    const content = String(aiRes.data?.choices?.[0]?.message?.content || '');
+    let parsed = null;
+    try { parsed = JSON.parse(content); } catch (e) {
+      const a = content.indexOf('{'), b = content.lastIndexOf('}');
+      if (a >= 0 && b > a) parsed = JSON.parse(content.slice(a, b + 1));
+    }
+
+    const arr = Array.isArray(parsed?.translations) ? parsed.translations : [];
+    missingIdx.forEach((origI, pos) => {
+      const cleanT = String(arr[pos] || '')
+        .replace(/[*_#`"]/g, '')
+        .replace(/^\d+\s*[.)]\s*/, '')
+        .replace(/^(translation|meaning|hindi|अनुवाद|अर्थ)\s*[:\-]\s*/i, '')
+        .split('\n')[0]
+        .trim();
+      out[origI] = cleanT;
+      if (cleanT && /[\u0900-\u097F]/.test(cleanT)) {
+        setBoundedCache(BOOK_TRANS_CACHE, `${mode}|${lines[origI]}`, cleanT, 3000);
+      }
+    });
+
+    return res.json({ status: 'SUCCESS', translations: out });
+  } catch (err) {
+    console.error('❌ /api/book-translate-batch error:', err.response?.data?.error?.message || err.message);
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// 5B. Single-Line Pure Devanagari Translation Fallback (Cached)
+app.post('/api/book-translate', async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim().slice(0, 600);
+    const mode = String(req.body?.mode || 'en_spell');
+    if (!text) return res.status(400).json({ status: 'ERROR', message: 'Text missing' });
+    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
+
+    const ck = `${mode}|${text}`;
+    if (BOOK_TRANS_CACHE.has(ck)) {
+      return res.json({ status: 'SUCCESS', translation: BOOK_TRANS_CACHE.get(ck), cached: true });
+    }
+
+    const srcLang = mode === 'sa_hi' ? 'Sanskrit' : 'English';
+    const aiRes = await groqBookChat({
+      messages: [
+        {
+          role: 'system',
+          content: `Translate this ${srcLang} textbook line into one natural, pure Devanagari Hindi sentence. Output ONLY the Hindi translation—no examples, no explanation, no Hinglish, no markdown, no labels.`
+        },
+        { role: 'user', content: text }
+      ],
+      temperature: 0.0,
+      max_tokens: 220
+    }, 15000);
+
+    const translation = String(aiRes.data?.choices?.[0]?.message?.content || '')
+      .replace(/[*_#`"]/g, '')
+      .replace(/^(translation|meaning|hindi|अनुवाद|अर्थ)\s*[:\-]\s*/i, '')
+      .split('\n')[0]
+      .trim();
+
+    if (translation && /[\u0900-\u097F]/.test(translation)) {
+      setBoundedCache(BOOK_TRANS_CACHE, ck, translation, 3000);
+    }
+
+    return res.json({ status: 'SUCCESS', translation });
+  } catch (err) {
+    console.error('❌ /api/book-translate error:', err.response?.data?.error?.message || err.message);
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
