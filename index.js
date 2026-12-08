@@ -4373,24 +4373,56 @@ app.post('/api/book-doubt', async (req, res) => {
   }
 });
 
-// 🚀 In-Memory Server Cache (Presentation & Multi-Student Instant Speed)
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const GEMINI_BOOK_MODEL = (process.env.GEMINI_BOOK_MODEL || 'gemini-2.5-flash').trim();
+
+async function geminiBookJson(systemText, userText, timeoutMs = 15000) {
+  if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY missing');
+  const isVertexKey = GEMINI_API_KEY.startsWith('AQ.');
+  const url = isVertexKey
+    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_BOOK_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_BOOK_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+
+  const res = await axios.post(url, {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents: [{ role: 'user', parts: [{ text: userText }] }],
+    generationConfig: {
+      temperature: 0.0,
+      responseMimeType: 'application/json'
+    }
+  }, {
+    headers: { 'Content-Type': 'application/json' },
+    timeout: timeoutMs
+  });
+
+  const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+  return String(text).trim();
+}
+
+// 🚀 In-Memory Server Cache (Valid Entries Only)
 const BOOK_PRON_CACHE = new Map();
 const BOOK_TRANS_CACHE = new Map();
 
-function setBoundedCache(map, key, val, maxSize = 3000) {
+function setBoundedCache(map, key, val, maxSize = 5000) {
   map.set(key, val);
   if (map.size > maxSize) {
     map.delete(map.keys().next().value);
   }
 }
 
-// 4. Dynamic English-to-Hindi Exact Pronunciation (Cached + Context-Aware)
+// 🧹 Optional Cache Clear Route (जब भी चाहें कैश साफ़ करने के लिए)
+app.get('/api/book-clear-cache', (req, res) => {
+  BOOK_PRON_CACHE.clear();
+  BOOK_TRANS_CACHE.clear();
+  return res.json({ status: 'SUCCESS', message: 'Book pronunciation & translation cache cleared' });
+});
+
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Gemini 2.5 Flash Primary + Groq 70B Fallback)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
-    const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 80) : [];
-    const contextText = String(req.body?.context || '').slice(0, 1500);
+    const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 40) : [];
+    const contextText = String(req.body?.context || '').slice(0, 1200);
     if (!words.length) return res.json({ status: 'SUCCESS', map: {} });
-    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
 
     const resultMap = {};
     const missingWords = [];
@@ -4408,24 +4440,52 @@ app.post('/api/book-pronounce', async (req, res) => {
       return res.json({ status: 'SUCCESS', map: resultMap, cached: true });
     }
 
+    const sysPrompt = `You are an expert Indian English teacher for school students.
+Return ONLY a valid JSON object mapping each exact lowercase English word to:
+{"p": "exact natural Indian-English pronunciation in Devanagari Hindi", "m": "very short 1-3 word accurate Hindi meaning based on context"}
+STRICT RULES:
+1. "p" MUST be phonetic pronunciation only (how the English word sounds in Hindi), NEVER its meaning. Example: "about" -> "p":"अबाउट", "m":"के बारे में".
+2. "m" MUST be the simple Hindi meaning in context, NEVER its pronunciation.
+3. For grammar words like "the", "a", "an", keep "p" accurate ("द", "अ", "ऐन") and "m" short or empty.
+4. Every requested word MUST be present as an exact lowercase key. No markdown, no extra text.`;
+
     const userMsg = contextText
-      ? `Context Paragraph:\n"${contextText}"\n\nWords to pronounce:\n${JSON.stringify(missingWords)}`
+      ? `Context:\n"${contextText}"\n\nWords:\n${JSON.stringify(missingWords)}`
       : JSON.stringify(missingWords);
 
-    const aiRes = await groqBookChat({
-      messages: [
-        {
-          role: 'system',
-          content: 'You are an expert Indian English teacher. Return ONLY a valid JSON object mapping each English word (exact lowercase key) to {"p":"exact natural Indian-English pronunciation in Devanagari Hindi","m":"very short 1-2 word simple Hindi meaning based on context"}. Never put meaning inside "p" and never put pronunciation inside "m". Examples: {"we":{"p":"वी","m":"हम"},"our":{"p":"आवर","m":"हमारा"},"share":{"p":"शेयर","m":"बाँटना"},"they":{"p":"दे","m":"वे"}}. No markdown or explanation.'
-        },
-        { role: 'user', content: userMsg }
-      ],
-      temperature: 0.0,
-      max_tokens: 1800,
-      response_format: { type: 'json_object' }
-    }, 15000);
+    let rawContent = '{}';
+    let usedEngine = 'gemini';
 
-    const rawContent = String(aiRes.data?.choices?.[0]?.message?.content || '{}').trim();
+    // 1️⃣ Primary: Gemini 2.5 Flash (Zero Hallucination, Exact Devanagari)
+    if (GEMINI_API_KEY) {
+      try {
+        rawContent = await geminiBookJson(sysPrompt, userMsg, 15000);
+      } catch (gErr) {
+        console.warn('⚠️ Gemini pronounce fallback to Groq 70B:', gErr.response?.data?.error?.message || gErr.message);
+        usedEngine = 'groq_fallback';
+      }
+    } else {
+      usedEngine = 'groq_fallback';
+    }
+
+    // 2️⃣ Fallback: केवल Groq 70B (छोटे 8B मॉडल ब्लॉक)
+    if (usedEngine === 'groq_fallback' && GROQ_API_KEY) {
+      const aiRes = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+        model: 'llama-3.3-70b-versatile',
+        messages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: userMsg }
+        ],
+        temperature: 0.0,
+        max_tokens: 1800,
+        response_format: { type: 'json_object' }
+      }, {
+        headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        timeout: 15000
+      });
+      rawContent = String(aiRes.data?.choices?.[0]?.message?.content || '{}').trim();
+    }
+
     let freshMap = {};
     try {
       freshMap = JSON.parse(rawContent);
@@ -4435,21 +4495,24 @@ app.post('/api/book-pronounce', async (req, res) => {
     }
 
     for (const [k, v] of Object.entries(freshMap || {})) {
-      const lk = String(k || '').toLowerCase();
-      if (lk && v && typeof v === 'object' && v.p) {
-        const cleanEntry = { p: String(v.p).trim(), m: String(v.m || '').trim() };
+      const lk = String(k || '').replace(/[^a-zA-Z]/g, '').toLowerCase();
+      if (!lk || !v || typeof v !== 'object') continue;
+      const p = String(v.p || '').trim();
+      const m = String(v.m || '').trim();
+      // 🛡️ Sanity Check: p देवनागरी में हो और p व m एक जैसे न हों
+      if (p && /[\u0900-\u097F]/.test(p) && p !== m) {
+        const cleanEntry = { p, m };
         resultMap[lk] = cleanEntry;
         setBoundedCache(BOOK_PRON_CACHE, lk, cleanEntry, 5000);
       }
     }
 
-    return res.json({ status: 'SUCCESS', map: resultMap });
+    return res.json({ status: 'SUCCESS', engine: usedEngine, map: resultMap });
   } catch (err) {
     console.error('❌ /api/book-pronounce error:', err.response?.data?.error?.message || err.message);
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
-
 // 5A. Pure 1-to-1 Batch Devanagari Translation (1 API call for full page + Cache)
 app.post('/api/book-translate-batch', async (req, res) => {
   try {
