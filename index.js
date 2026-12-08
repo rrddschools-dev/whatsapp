@@ -4417,10 +4417,10 @@ app.get('/api/book-clear-cache', (req, res) => {
   return res.json({ status: 'SUCCESS', message: 'Book pronunciation & translation cache cleared' });
 });
 
-// 4. Dynamic English-to-Hindi Exact Pronunciation (Gemini 2.5 Flash Primary + Groq 70B Fallback)
+// 4. Dynamic English-to-Hindi Exact Pronunciation (Gemini Primary + Auto-Discovered Live Groq Fallback)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
-    const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 40) : [];
+    const words = Array.isArray(req.body?.words) ? req.body.words.slice(0, 25) : [];
     const contextText = String(req.body?.context || '').slice(0, 1200);
     if (!words.length) return res.json({ status: 'SUCCESS', map: {} });
 
@@ -4429,8 +4429,9 @@ app.post('/api/book-pronounce', async (req, res) => {
     for (const rawW of words) {
       const k = String(rawW || '').replace(/[^a-zA-Z]/g, '').toLowerCase();
       if (!k) continue;
-      if (BOOK_PRON_CACHE.has(k)) {
-        resultMap[k] = BOOK_PRON_CACHE.get(k);
+      const cached = BOOK_PRON_CACHE.get(k);
+      if (cached && cached.p && cached.m) {
+        resultMap[k] = cached;
       } else if (!missingWords.includes(k)) {
         missingWords.push(k);
       }
@@ -4444,9 +4445,9 @@ app.post('/api/book-pronounce', async (req, res) => {
 Return ONLY a valid JSON object mapping each exact lowercase English word to:
 {"p": "exact natural Indian-English pronunciation in Devanagari Hindi", "m": "very short 1-3 word accurate Hindi meaning based on context"}
 STRICT RULES:
-1. "p" MUST be phonetic pronunciation only (how the English word sounds in Hindi), NEVER its meaning. Example: "about" -> "p":"अबाउट", "m":"के बारे में".
-2. "m" MUST be the simple Hindi meaning in context, NEVER its pronunciation.
-3. For grammar words like "the", "a", "an", keep "p" accurate ("द", "अ", "ऐन") and "m" short or empty.
+1. "p" MUST be phonetic pronunciation only in Devanagari Hindi, NEVER its meaning. Example: "about" -> "p":"अबाउट", "m":"के बारे में".
+2. "m" MUST be a non-empty simple Hindi meaning in context, NEVER its pronunciation.
+3. Never make "p" and "m" identical.
 4. Every requested word MUST be present as an exact lowercase key. No markdown, no extra text.`;
 
     const userMsg = contextText
@@ -4456,22 +4457,21 @@ STRICT RULES:
     let rawContent = '{}';
     let usedEngine = 'gemini';
 
-    // 1️⃣ Primary: Gemini 2.5 Flash (Zero Hallucination, Exact Devanagari)
+    // 1️⃣ Primary: Gemini 2.5 Flash
     if (GEMINI_API_KEY) {
       try {
         rawContent = await geminiBookJson(sysPrompt, userMsg, 15000);
       } catch (gErr) {
-        console.warn('⚠️ Gemini pronounce fallback to Groq 70B:', gErr.response?.data?.error?.message || gErr.message);
+        console.warn('⚠️ Gemini pronounce fallback to Live Groq:', gErr.response?.data?.error?.message || gErr.message);
         usedEngine = 'groq_fallback';
       }
     } else {
       usedEngine = 'groq_fallback';
     }
 
-    // 2️⃣ Fallback: केवल Groq 70B (छोटे 8B मॉडल ब्लॉक)
+    // 2️⃣ Fallback: Auto-Discovered Live Groq Model (No Hardcoded Dead Model)
     if (usedEngine === 'groq_fallback' && GROQ_API_KEY) {
-      const aiRes = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-        model: 'llama-3.3-70b-versatile',
+      const aiRes = await groqBookChat({
         messages: [
           { role: 'system', content: sysPrompt },
           { role: 'user', content: userMsg }
@@ -4479,10 +4479,7 @@ STRICT RULES:
         temperature: 0.0,
         max_tokens: 1800,
         response_format: { type: 'json_object' }
-      }, {
-        headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-        timeout: 15000
-      });
+      }, 15000);
       rawContent = String(aiRes.data?.choices?.[0]?.message?.content || '{}').trim();
     }
 
@@ -4497,13 +4494,13 @@ STRICT RULES:
     for (const [k, v] of Object.entries(freshMap || {})) {
       const lk = String(k || '').replace(/[^a-zA-Z]/g, '').toLowerCase();
       if (!lk || !v || typeof v !== 'object') continue;
-      const p = String(v.p || '').trim();
-      const m = String(v.m || '').trim();
-      // 🛡️ Sanity Check: p देवनागरी में हो और p व m एक जैसे न हों
-      if (p && /[\u0900-\u097F]/.test(p) && p !== m) {
+      const p = String(v.p || '').replace(/[*_#`"]/g, '').trim();
+      const m = String(v.m || '').replace(/[*_#`"]/g, '').trim();
+      // 🛡️ Sanity Check: शुद्ध देवनागरी उच्चारण हो और p व m एक जैसे न हों
+      if (p && /^[\u0900-\u097F\s\-]+$/.test(p) && p.length <= 24 && p !== m) {
         const cleanEntry = { p, m };
         resultMap[lk] = cleanEntry;
-        setBoundedCache(BOOK_PRON_CACHE, lk, cleanEntry, 5000);
+        if (m) setBoundedCache(BOOK_PRON_CACHE, lk, cleanEntry, 5000);
       }
     }
 
