@@ -4041,7 +4041,9 @@ async function getLiveBookModels() {
 
 async function groqBookChat(payload, timeoutMs = 20000) {
   const rawCandidates = await getLiveBookModels();
-  const candidates = rawCandidates.filter(m => !/guard|whisper|audio|tts|embed|vision|safeguard/i.test(m));
+  const candidates = rawCandidates.filter(m =>
+    !/guard|whisper|audio|tts|embed|vision|safeguard|orpheus|8b|7b|llama-3\.3-70b-versatile/i.test(m)
+  );
   if (!candidates.length) throw new Error('Koi bhi active Groq chat model nahi mila');
 
   let lastErr;
@@ -4083,39 +4085,39 @@ async function withTtsSlot(fn) {
 }
 
 async function synthMp3(voice, clean) {
-  // 1. Primary: edge-tts-universal (8s timeout)
+  // 1. Primary: MsEdgeTTS (Fast & Stable)
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const { EdgeTTS } = await import('edge-tts-universal');
-      const r = await Promise.race([
-        new EdgeTTS(clean, voice).synthesize(),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('edge-tts-universal timeout')), 8000))
-      ]);
-      const buf = Buffer.from(await r.audio.arrayBuffer());
+      const tts = new MsEdgeTTS();
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const out = await tts.toStream(clean);
+      const stream = out?.audioStream || out;
+      const chunks = [];
+      await new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error('MsEdgeTTS timeout')), 6500);
+        stream.on('data', c => chunks.push(Buffer.from(c)));
+        stream.on('end', () => { clearTimeout(t); res(); });
+        stream.on('close', () => { clearTimeout(t); res(); });
+        stream.on('error', e => { clearTimeout(t); rej(e); });
+      });
+      const buf = Buffer.concat(chunks);
       if (buf.length > 500) return buf;
     } catch (e) {
-      console.warn(`edge-tts-universal attempt ${attempt} failed:`, e.message);
+      console.warn(`MsEdgeTTS attempt ${attempt} failed:`, e.message);
     }
   }
 
-  // 2. Secondary: MsEdgeTTS (same neural voice, 8s timeout)
+  // 2. Secondary Fallback: edge-tts-universal (4s fast timeout)
   try {
-    const tts = new MsEdgeTTS();
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const out = await tts.toStream(clean);
-    const stream = out?.audioStream || out;
-    const chunks = [];
-    await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('MsEdgeTTS timeout')), 8000);
-      stream.on('data', c => chunks.push(Buffer.from(c)));
-      stream.on('end', () => { clearTimeout(t); res(); });
-      stream.on('close', () => { clearTimeout(t); res(); });
-      stream.on('error', e => { clearTimeout(t); rej(e); });
-    });
-    const buf = Buffer.concat(chunks);
+    const { EdgeTTS } = await import('edge-tts-universal');
+    const r = await Promise.race([
+      new EdgeTTS(clean, voice).synthesize(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('edge-tts-universal timeout')), 4000))
+    ]);
+    const buf = Buffer.from(await r.audio.arrayBuffer());
     if (buf.length > 500) return buf;
   } catch (e) {
-    console.warn('MsEdgeTTS failed:', e.message);
+    console.warn('edge-tts-universal fallback failed:', e.message);
   }
 
   throw new Error('Neural TTS unavailable right now');
@@ -4416,7 +4418,24 @@ app.get('/api/book-clear-cache', (req, res) => {
   BOOK_TRANS_CACHE.clear();
   return res.json({ status: 'SUCCESS', message: 'Book pronunciation & translation cache cleared' });
 });
-
+app.get('/api/book-health', async (req, res) => {
+  const report = {
+    gemini_key_type: GEMINI_API_KEY ? (GEMINI_API_KEY.startsWith('AQ.') ? 'Vertex_AQ' : 'AIStudio_AIza') : 'MISSING',
+    gemini_status: 'NOT_TESTED',
+    groq_status: GROQ_API_KEY ? 'KEY_SET' : 'MISSING'
+  };
+  if (GEMINI_API_KEY) {
+    try {
+      const out = await geminiBookJson('Return JSON {"ok":true,"hi":"नमस्ते"}', 'test', 8000);
+      report.gemini_status = 'LIVE_OK';
+      report.sample = out;
+    } catch (e) {
+      report.gemini_status = 'FAILED';
+      report.gemini_error = e.response?.data?.error?.message || e.message;
+    }
+  }
+  res.json(report);
+});
 // 4. Dynamic English-to-Hindi Exact Pronunciation (Gemini Primary + Auto-Discovered Live Groq Fallback)
 app.post('/api/book-pronounce', async (req, res) => {
   try {
@@ -4510,14 +4529,33 @@ STRICT RULES:
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
-// 5A. Pure 1-to-1 Batch Devanagari Translation (1 API call for full page + Cache)
+// 🩺 Live AI Health Check (Browser में /api/book-health खोलकर चेक करें)
+app.get('/api/book-health', async (req, res) => {
+  const report = {
+    gemini_key_type: GEMINI_API_KEY ? (GEMINI_API_KEY.startsWith('AQ.') ? 'Vertex_AQ' : 'AIStudio_AIza') : 'MISSING',
+    gemini_status: 'NOT_TESTED',
+    groq_status: GROQ_API_KEY ? 'KEY_SET' : 'MISSING'
+  };
+  if (GEMINI_API_KEY) {
+    try {
+      const out = await geminiBookJson('Return JSON {"ok":true,"hi":"नमस्ते"}', 'test', 8000);
+      report.gemini_status = 'LIVE_OK';
+      report.sample = out;
+    } catch (e) {
+      report.gemini_status = 'FAILED';
+      report.gemini_error = e.response?.data?.error?.message || e.message;
+    }
+  }
+  res.json(report);
+});
+
+// 5A. Pure 1-to-1 Batch Devanagari Translation (Gemini Primary + Live Groq Fallback)
 app.post('/api/book-translate-batch', async (req, res) => {
   try {
     const rawLines = Array.isArray(req.body?.lines) ? req.body.lines : [];
     const mode = String(req.body?.mode || 'en_spell');
     const lines = rawLines.slice(0, 40).map(l => String(l || '').trim().slice(0, 500));
     if (!lines.length) return res.status(400).json({ status: 'ERROR', message: 'Lines missing' });
-    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
 
     const out = new Array(lines.length).fill('');
     const missingIdx = [];
@@ -4534,28 +4572,42 @@ app.post('/api/book-translate-batch', async (req, res) => {
 
     const srcLang = mode === 'sa_hi' ? 'Sanskrit' : 'English';
     const numbered = missingIdx.map((origI, pos) => `${pos + 1}. ${lines[origI]}`).join('\n');
-
-    const aiRes = await groqBookChat({
-      messages: [
-        {
-          role: 'system',
-          content: `You are a strict ${srcLang}-to-Hindi textbook translator.
+    const sysPrompt = `You are a strict ${srcLang}-to-Hindi school textbook translator.
 Translate each numbered line into natural, accurate, pure Devanagari Hindi (देवनागरी हिंदी).
 STRICT RULES:
 1. Return ONLY a valid JSON object: {"translations": ["लाइन 1 का हिंदी अनुवाद", "लाइन 2 का हिंदी अनुवाद"]}
 2. The "translations" array MUST have the exact same length (${missingIdx.length}) and order as the input lines.
 3. Translate ONLY the line itself (1 line in -> 1 Hindi line out). NEVER add explanations, examples, lessons, prefixes ("Translation:", "Meaning:", "अर्थ:"), or English/Hinglish words.
 4. Keep titles/headings short and accurate in Devanagari (e.g., "12 Maheshwar" -> "12 महेश्वर").
-5. Output strictly in Devanagari script.`
-        },
-        { role: 'user', content: numbered }
-      ],
-      temperature: 0.0,
-      max_tokens: 2200,
-      response_format: { type: 'json_object' }
-    }, 25000);
+5. Output strictly in clean Devanagari script.`;
 
-    const content = String(aiRes.data?.choices?.[0]?.message?.content || '');
+    let content = '{}';
+    let usedEngine = 'gemini';
+
+    if (GEMINI_API_KEY) {
+      try {
+        content = await geminiBookJson(sysPrompt, numbered, 20000);
+      } catch (gErr) {
+        console.warn('⚠️ Gemini batch-translate fallback to Live Groq:', gErr.response?.data?.error?.message || gErr.message);
+        usedEngine = 'groq_fallback';
+      }
+    } else {
+      usedEngine = 'groq_fallback';
+    }
+
+    if (usedEngine === 'groq_fallback' && GROQ_API_KEY) {
+      const aiRes = await groqBookChat({
+        messages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: numbered }
+        ],
+        temperature: 0.0,
+        max_tokens: 2200,
+        response_format: { type: 'json_object' }
+      }, 25000);
+      content = String(aiRes.data?.choices?.[0]?.message?.content || '{}');
+    }
+
     let parsed = null;
     try { parsed = JSON.parse(content); } catch (e) {
       const a = content.indexOf('{'), b = content.lastIndexOf('}');
@@ -4576,20 +4628,19 @@ STRICT RULES:
       }
     });
 
-    return res.json({ status: 'SUCCESS', translations: out });
+    return res.json({ status: 'SUCCESS', engine: usedEngine, translations: out });
   } catch (err) {
     console.error('❌ /api/book-translate-batch error:', err.response?.data?.error?.message || err.message);
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
 
-// 5B. Single-Line Pure Devanagari Translation Fallback (Cached)
+// 5B. Single-Line Pure Devanagari Translation (Gemini Primary + Live Groq Fallback)
 app.post('/api/book-translate', async (req, res) => {
   try {
     const text = String(req.body?.text || '').trim().slice(0, 600);
     const mode = String(req.body?.mode || 'en_spell');
     if (!text) return res.status(400).json({ status: 'ERROR', message: 'Text missing' });
-    if (!GROQ_API_KEY) return res.status(500).json({ status: 'ERROR', message: 'GROQ_API_KEY missing' });
 
     const ck = `${mode}|${text}`;
     if (BOOK_TRANS_CACHE.has(ck)) {
@@ -4597,19 +4648,43 @@ app.post('/api/book-translate', async (req, res) => {
     }
 
     const srcLang = mode === 'sa_hi' ? 'Sanskrit' : 'English';
-    const aiRes = await groqBookChat({
-      messages: [
-        {
-          role: 'system',
-          content: `Translate this ${srcLang} textbook line into one natural, pure Devanagari Hindi sentence. Output ONLY the Hindi translation—no examples, no explanation, no Hinglish, no markdown, no labels.`
-        },
-        { role: 'user', content: text }
-      ],
-      temperature: 0.0,
-      max_tokens: 220
-    }, 15000);
+    const sysPrompt = `Translate this ${srcLang} textbook line into one natural, accurate, pure Devanagari Hindi sentence. Return ONLY JSON: {"translation": "..."}. No examples, no explanation, no Hinglish, no markdown, no labels.`;
 
-    const translation = String(aiRes.data?.choices?.[0]?.message?.content || '')
+    let rawOut = '{}';
+    let usedEngine = 'gemini';
+
+    if (GEMINI_API_KEY) {
+      try {
+        rawOut = await geminiBookJson(sysPrompt, text, 15000);
+      } catch (gErr) {
+        console.warn('⚠️ Gemini translate fallback to Live Groq:', gErr.response?.data?.error?.message || gErr.message);
+        usedEngine = 'groq_fallback';
+      }
+    } else {
+      usedEngine = 'groq_fallback';
+    }
+
+    if (usedEngine === 'groq_fallback' && GROQ_API_KEY) {
+      const aiRes = await groqBookChat({
+        messages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: text }
+        ],
+        temperature: 0.0,
+        max_tokens: 250,
+        response_format: { type: 'json_object' }
+      }, 15000);
+      rawOut = String(aiRes.data?.choices?.[0]?.message?.content || '{}');
+    }
+
+    let translation = '';
+    try {
+      translation = String(JSON.parse(rawOut)?.translation || '');
+    } catch (e) {
+      translation = String(rawOut || '');
+    }
+
+    translation = translation
       .replace(/[*_#`"]/g, '')
       .replace(/^(translation|meaning|hindi|अनुवाद|अर्थ)\s*[:\-]\s*/i, '')
       .split('\n')[0]
@@ -4619,12 +4694,13 @@ app.post('/api/book-translate', async (req, res) => {
       setBoundedCache(BOOK_TRANS_CACHE, ck, translation, 3000);
     }
 
-    return res.json({ status: 'SUCCESS', translation });
+    return res.json({ status: 'SUCCESS', engine: usedEngine, translation });
   } catch (err) {
     console.error('❌ /api/book-translate error:', err.response?.data?.error?.message || err.message);
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`JRD VIP ERP Bot running on 0.0.0.0:${PORT}`);
