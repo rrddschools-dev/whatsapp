@@ -3487,6 +3487,97 @@ app.post('/send-whatsapp', (req, res) => {
         queue_length: messageQueue.length
     });
 });
+// 📢 CLASS-WISE SMART BOOK BROADCAST (PHP MySQL -> Suga Anti-Ban Queue)
+app.post('/api/book-broadcast-class', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const className = String(body.class_name || body.className || '').trim();
+    const message = String(body.message || '').trim();
+    const title = String(body.title || 'Smart Book Lesson').trim();
+    const subject = String(body.subject || '').trim();
+    const bookUrl = String(body.book_url || body.url || '').trim();
+
+    if (!className || !message) {
+      return res.status(400).json({
+        status: 'ERROR',
+        message: 'class_name और message दोनों आवश्यक हैं।'
+      });
+    }
+
+    const qs = new URLSearchParams({
+      action: 'get_broadcast_recipients',
+      targetType: 'STUDENTS',
+      className
+    });
+
+    const phpRes = await axios.get(`${PHP_API_BASE_URL}/api.php?${qs.toString()}`, {
+      timeout: 15000,
+      headers: { 'X-Service-Key': process.env.API_SERVICE_KEY || '' }
+    });
+
+    const rawList = Array.isArray(phpRes.data?.data)
+      ? phpRes.data.data
+      : (Array.isArray(phpRes.data?.recipients) ? phpRes.data.recipients : []);
+
+    const uniqueMap = new Map();
+    for (const row of rawList) {
+      const cleanPhone = normalizeIndianPhone(row?.phone || row?.mobile || row?.number || row);
+      if (cleanPhone && !uniqueMap.has(cleanPhone)) {
+        uniqueMap.set(cleanPhone, {
+          phone: cleanPhone,
+          name: String(row?.name || row?.student_name || '').trim()
+        });
+      }
+    }
+
+    const recipients = Array.from(uniqueMap.values());
+    if (!recipients.length) {
+      return res.status(404).json({
+        status: 'EMPTY',
+        class_name: className,
+        message: `कक्षा ${className} के लिए कोई वैध मोबाइल नंबर नहीं मिला।`
+      });
+    }
+
+    const finalMessage = String(message).trim();
+    for (const r of recipients) {
+      messageQueue.push({
+        number: r.phone,
+        message: finalMessage,
+        rawText: finalMessage,
+        type: 'CUSTOM_TEXT',
+        msgType: 'CUSTOM_TEXT',
+        isCustomText: true,
+        name: r.name || title,
+        studentName: r.name || '',
+        className,
+        subject,
+        bookUrl,
+        qrUrl: '',
+        upiLink: '',
+        voiceText: ''
+      });
+    }
+
+    saveQueueToDisk();
+    processQueue();
+
+    return res.status(200).json({
+      status: 'SUCCESS',
+      class_name: className,
+      subject,
+      title,
+      queued: recipients.length,
+      total_pending: messageQueue.length
+    });
+  } catch (err) {
+    console.error('❌ /api/book-broadcast-class error:', err.message);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: err.message
+    });
+  }
+});
 function renderBotAdminPage(title, contentHtml, refreshSec = 0) {
     const refreshMeta = refreshSec > 0 ? `<meta http-equiv="refresh" content="${refreshSec}">` : '';
     return `<!doctype html>
