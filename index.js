@@ -4376,7 +4376,7 @@ app.post('/api/book-doubt', async (req, res) => {
 });
 
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const GEMINI_BOOK_MODEL = (process.env.GEMINI_BOOK_MODEL || 'gemini-2.5-flash').trim();
+const GEMINI_BOOK_MODEL = (process.env.GEMINI_BOOK_MODEL || 'gemini-3.5-flash-lite').trim();
 
 async function geminiBookJson(systemText, userText, timeoutMs = 15000) {
   if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY missing');
