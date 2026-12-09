@@ -445,26 +445,45 @@ function getActiveProposal() {
 function clearPendingProposal() {
     pendingAiProposal = null;
 }
-// 📄 GROUP PDF HOLDER (AI Command Center ग्रुप में आई PDF को अस्थायी होल्ड करने के लिए)
+// 📄 PERSISTENT GROUP PDF HOLDER (Disk-Backed: सर्वर रीस्टार्ट पर भी PDF सुरक्षित रहेगी)
+const GROUP_PDF_META_FILE = path.join(__dirname, 'pending_group_pdf.json');
+const GROUP_PDF_DIR = path.join(__dirname, 'staged_pdfs');
+if (!fs.existsSync(GROUP_PDF_DIR)) fs.mkdirSync(GROUP_PDF_DIR, { recursive: true });
+
 let pendingGroupPdf = null;
-const GROUP_PDF_TTL_MS = 10 * 60 * 1000;
+const GROUP_PDF_TTL_MS = 30 * 60 * 1000; // 30 मिनट तक सुरक्षित
+
+function loadGroupPdfFromDisk() {
+    try {
+        if (fs.existsSync(GROUP_PDF_META_FILE)) {
+            const meta = JSON.parse(fs.readFileSync(GROUP_PDF_META_FILE, 'utf8'));
+            if (meta && meta.filePath && fs.existsSync(meta.filePath) && Date.now() < meta.expiresAt) {
+                pendingGroupPdf = meta;
+            } else {
+                try { fs.unlinkSync(GROUP_PDF_META_FILE); } catch (e) {}
+            }
+        }
+    } catch (e) {}
+}
+loadGroupPdfFromDisk();
 
 function setGroupPdf(pdfInfo) {
-    if (pendingGroupPdf?.filePath) {
+    if (pendingGroupPdf?.filePath && pendingGroupPdf.filePath !== pdfInfo.filePath) {
         try { if (fs.existsSync(pendingGroupPdf.filePath)) fs.unlinkSync(pendingGroupPdf.filePath); } catch (e) {}
     }
     pendingGroupPdf = {
         ...pdfInfo,
         expiresAt: Date.now() + GROUP_PDF_TTL_MS
     };
+    try { fs.writeFileSync(GROUP_PDF_META_FILE, JSON.stringify(pendingGroupPdf)); } catch (e) {}
     return pendingGroupPdf;
 }
 
 function getGroupPdf() {
+    if (!pendingGroupPdf) loadGroupPdfFromDisk();
     if (!pendingGroupPdf) return null;
-    if (Date.now() > pendingGroupPdf.expiresAt) {
-        try { if (pendingGroupPdf.filePath && fs.existsSync(pendingGroupPdf.filePath)) fs.unlinkSync(pendingGroupPdf.filePath); } catch (e) {}
-        pendingGroupPdf = null;
+    if (Date.now() > pendingGroupPdf.expiresAt || !fs.existsSync(pendingGroupPdf.filePath)) {
+        clearGroupPdf();
         return null;
     }
     return pendingGroupPdf;
@@ -474,6 +493,7 @@ function clearGroupPdf() {
     if (pendingGroupPdf?.filePath) {
         try { if (fs.existsSync(pendingGroupPdf.filePath)) fs.unlinkSync(pendingGroupPdf.filePath); } catch (e) {}
     }
+    try { if (fs.existsSync(GROUP_PDF_META_FILE)) fs.unlinkSync(GROUP_PDF_META_FILE); } catch (e) {}
     pendingGroupPdf = null;
 }
 async function executePendingProposal() {
@@ -552,6 +572,29 @@ if (prop.kind === 'ATTENDANCE') {
 
         clearGroupPdf();
         return `📄 *PDF ब्रॉडकास्ट पूर्ण!*\n━━━━━━━━━━━━━━━━━━━━━━━\n📌 *फ़ाइल:* \`${fileName}\`\n🎯 *लक्ष्य:* ${prop.targetLabel}\n✅ *भेजे गए:* ${sentOk}\n❌ *विफल:* ${sentFail}`;
+    }
+    if (prop.kind === 'BROADCAST_TEXT') {
+        const recipients = Array.isArray(prop.recipients) ? prop.recipients : [];
+        if (recipients.length === 0) {
+            return "⚠️ कोई वैध प्राप्तकर्ता नंबर नहीं मिला।";
+        }
+        for (const r of recipients) {
+            messageQueue.push({
+                number: r.phone,
+                message: prop.formattedMessage,
+                rawText: prop.formattedMessage,
+                type: 'CUSTOM_TEXT',
+                msgType: 'CUSTOM_TEXT',
+                isCustomText: true,
+                name: r.name || prop.targetLabel,
+                qrUrl: '',
+                upiLink: '',
+                voiceText: ''
+            });
+        }
+        saveQueueToDisk();
+        processQueue();
+        return `✅ *संदेश कतार (Anti-Ban Queue) में लग गया है!*\n━━━━━━━━━━━━━━━━━━━━━━━\n🎯 *लक्ष्य:* ${prop.targetLabel}\n👥 *कुल प्राप्तकर्ता:* ${recipients.length}\n⏳ _सभी को सुरक्षित अंतराल से संदेश पहुँच जाएगा।_`;
     }
     return "⚠️ अज्ञात प्रस्ताव प्रकार।";
 }
@@ -773,6 +816,28 @@ const AI_TOOLS = [
                 required: ["target_type"]
             }
         }
+    },
+    {
+        type: "function",
+        function: {
+            name: "prepare_text_broadcast",
+            description: "Prepare a formatted school notice/SMS preview for a single student's guardian, a full class, or all teachers. Never sends without admin confirmation.",
+            parameters: {
+                type: "object",
+                properties: {
+                    target_type: {
+                        type: "string",
+                        enum: ["SINGLE_STUDENT", "CLASS_STUDENTS", "ALL_TEACHERS"],
+                        description: "SINGLE_STUDENT for one guardian, CLASS_STUDENTS for whole class, ALL_TEACHERS for staff"
+                    },
+                    student_query: { type: "string", description: "Student name in English or enrolment (for SINGLE_STUDENT)" },
+                    class_name: { type: "string", description: "Class name e.g. 5, 8, 10, LKG" },
+                    title: { type: "string", description: "Short heading e.g. आवश्यक सूचना, अवकाश सूचना, PTM सूचना" },
+                    message_body: { type: "string", description: "Main message content in clean Hindi" }
+                },
+                required: ["target_type", "message_body"]
+            }
+        }
     }
 ];
 async function runAiTool(name, args) {
@@ -938,6 +1003,100 @@ async function runAiTool(name, args) {
                 recipient_count: cleanRecipients.length
             };
         }
+        if (name === 'prepare_text_broadcast') {
+            const tType = String(args.target_type || 'CLASS_STUDENTS').toUpperCase();
+            const clsName = String(args.class_name || '').trim();
+            const stuQuery = String(args.student_query || '').trim();
+            const title = String(args.title || 'आवश्यक सूचना (OFFICIAL NOTICE)').trim();
+            const bodyTxt = String(args.message_body || '').trim();
+
+            if (!bodyTxt) return { status: 'ERROR', message: 'संदेश का मुख्य टेक्स्ट खाली है।' };
+
+            const todayStr = new Date().toLocaleDateString('en-IN', {
+                timeZone: 'Asia/Kolkata',
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric'
+            });
+
+            let recipients = [];
+            let targetLabel = '';
+
+            if (tType === 'SINGLE_STUDENT') {
+                if (!stuQuery) return { status: 'ERROR', message: 'छात्र का नाम या Enrolment बताएं।' };
+                const res = await callSecurePhpApi('ai_gateway.php', {
+                    action: 'ai_fee_inquiry',
+                    sender_phone: ADMIN_OWNER_PHONE,
+                    student_query: stuQuery,
+                    class_name: clsName
+                });
+                const list = Array.isArray(res?.students) ? res.students : [];
+                if (!list.length) return { status: 'NOT_FOUND', message: `छात्र '${stuQuery}' नहीं मिला।` };
+                if (list.length > 1) {
+                    return {
+                        status: 'MULTIPLE_MATCHES',
+                        candidates: list.map(s => ({ name: s.name, class: s.class_name, father: s.father_name, enrolment: s.enrolment })),
+                        message: 'एक से अधिक छात्र मिले हैं, कृपया कक्षा या पिता का नाम बताएं।'
+                    };
+                }
+                const st = list[0];
+                const cleanPh = normalizeIndianPhone(st.phone || st.contact_number);
+                if (!cleanPh) return { status: 'NO_PHONE', message: `${st.name} का वैध मोबाइल नंबर डेटाबेस में नहीं है।` };
+                recipients = [{ phone: cleanPh, name: st.name }];
+                targetLabel = `${st.name} (${st.class_name}) के अभिभावक`;
+            } else {
+                const phpTarget = (tType === 'ALL_TEACHERS') ? 'TEACHERS' : 'STUDENTS';
+                const qs = new URLSearchParams({
+                    action: 'get_broadcast_recipients',
+                    targetType: phpTarget,
+                    className: clsName
+                });
+                const resp = await axios.get(`${PHP_API_BASE_URL}/api.php?${qs.toString()}`, {
+                    timeout: 15000,
+                    headers: { 'X-Service-Key': process.env.API_SERVICE_KEY || '' }
+                });
+                const rawList = Array.isArray(resp.data?.data) ? resp.data.data : [];
+                const uniqueMap = new Map();
+                for (const row of rawList) {
+                    const nPh = normalizeIndianPhone(row.phone || row.mobile || row.contact_number);
+                    if (nPh && !uniqueMap.has(nPh)) {
+                        uniqueMap.set(nPh, { phone: nPh, name: row.name || '' });
+                    }
+                }
+                recipients = Array.from(uniqueMap.values());
+                targetLabel = (tType === 'ALL_TEACHERS') ? 'सभी शिक्षक' : `कक्षा ${clsName || 'सभी'}`;
+            }
+
+            if (!recipients.length) {
+                return { status: 'EMPTY_RECIPIENTS', message: `${targetLabel} के लिए कोई वैध नंबर नहीं मिला।` };
+            }
+
+            const greeting = (tType === 'ALL_TEACHERS') ? 'आदरणीय शिक्षक/शिक्षिका जी,' : 'आदरणीय अभिभावक जी,';
+            const formattedTemplate =
+                `🏛️ *J.R.D. PUBLIC SCHOOL, मरुई (वाराणसी)*\n` +
+                `📅 *दिनांक:* ${todayStr}\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `📢 *${title}*\n\n` +
+                `${greeting}\n` +
+                `सादर प्रणाम 🙏\n\n` +
+                `${bodyTxt}\n\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `✍️ *प्रबंधन — J.R.D. Public School, मरुई*`;
+
+            setPendingProposal({
+                kind: 'BROADCAST_TEXT',
+                targetLabel,
+                recipients,
+                formattedMessage: formattedTemplate
+            });
+
+            return {
+                status: 'SUCCESS',
+                target_label: targetLabel,
+                recipient_count: recipients.length,
+                preview_message: formattedTemplate
+            };
+        }
         return { status: 'error', message: 'Unknown tool' };
     } catch (toolErr) {
         console.error(`⚠️ AI Tool [${name}] Error:`, toolErr.message);
@@ -1011,7 +1170,7 @@ function isDirectConfirmText_(txt) {
     const t = String(txt || '').toLowerCase().replace(/[।.!?,]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!t || t.length > 45) return false;
     if (/(नहीं|मत|रद्द|कैंसिल|रोको|no|nahi|nahin|cancel|stop|mat)/.test(t)) return false;
-    return /^(जी\s*)?(ha|haa|haan|han|हाँ|हां|yes|ok|okay|theek hai|thik hai|ठीक है|confirm|कन्फर्म|कन्फ़र्म|pay|पे|जमा|save|सेव)(\s+(जी|सर|भाई|कर दो|जमा कर दो|सेव कर दो|पे कर दो|फीस जमा कर दो|फीस पे कर दो|अटेंडेंस सेव कर दो|करो|कर दीजिए|kar do|jama kar do|pay kar do|save kar do|fee jama kar do|fees jama kar do))?$/.test(t);
+    return /^(जी\s*)?(ha|haa|haan|han|हाँ|हां|yes|ok|okay|theek hai|thik hai|ठीक है|confirm|कन्फर्म|कन्फ़र्म|pay|पे|जमा|save|सेव|send|भेजो|भेज)(\s+(जी|सर|भाई|कर दो|जमा कर दो|सेव कर दो|पे कर दो|भेज दो|भेज दीजिए|फीस जमा कर दो|फीस पे कर दो|अटेंडेंस सेव कर दो|करो|कर दीजिए|kar do|jama kar do|pay kar do|save kar do|bhej do|send kar do|fee jama kar do|fees jama kar do))?$/.test(t);
 }
 
 function isDirectCancelText_(txt) {
@@ -1061,6 +1220,47 @@ async function askJrdAiBrain(userText, audioBase64 = null) {
                     let fnArgs = {};
                     try { fnArgs = JSON.parse(tc.function.arguments || '{}'); } catch (e) {}
                     const toolResult = await runAiTool(fnName, fnArgs);
+                    // 🔒 Student Fee Inquiry (Tuition + Academic सीधा exact report)
+                    if (fnName === 'search_student' && toolResult?.status === 'SUCCESS' && Array.isArray(toolResult.students) && toolResult.students.length > 0) {
+                        const reports = toolResult.students.map(st => st.formatted_fee_report).filter(Boolean).join('\n\n═══════════════════════\n\n');
+                        if (reports) {
+                            aiChatHistory.push({ role: "user", content: finalQuery });
+                            aiChatHistory.push({ role: "assistant", content: reports });
+                            if (aiChatHistory.length > 8) aiChatHistory = aiChatHistory.slice(-8);
+                            return reports;
+                        }
+                    }
+
+                    // 🔒 PDF Broadcast Preview
+                    if (fnName === 'prepare_pdf_broadcast' && toolResult?.status === 'SUCCESS') {
+                        const pdfPreview =
+                            `📄 *PDF ब्रॉडकास्ट प्रीव्यू (PREVIEW)*\n` +
+                            `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                            `📌 *फ़ाइल:* \`${toolResult.file_name}\`\n` +
+                            `🎯 *लक्ष्य:* ${toolResult.target_label}\n` +
+                            `👥 *कुल प्राप्तकर्ता:* *${toolResult.recipient_count}* नंबर\n` +
+                            `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                            `👉 _क्या यह PDF भेज दूँ सर? कृपया *हाँ* या *नहीं* लिखें/बोलें।_`;
+                        aiChatHistory.push({ role: "user", content: finalQuery });
+                        aiChatHistory.push({ role: "assistant", content: pdfPreview });
+                        if (aiChatHistory.length > 8) aiChatHistory = aiChatHistory.slice(-8);
+                        return pdfPreview;
+                    }
+
+                    // 🔒 Text / Notice Broadcast Preview
+                    if (fnName === 'prepare_text_broadcast' && toolResult?.status === 'SUCCESS' && toolResult?.preview_message) {
+                        const smsPreview =
+                            `📩 *SMS / नोटिस प्रीव्यू (PREVIEW)*\n` +
+                            `🎯 *लक्ष्य:* ${toolResult.target_label} (*${toolResult.recipient_count}* नंबर)\n` +
+                            `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                            `${toolResult.preview_message}\n` +
+                            `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                            `👉 _क्या यह संदेश भेज दूँ सर? कृपया *हाँ* या *नहीं* लिखें/बोलें।_`;
+                        aiChatHistory.push({ role: "user", content: finalQuery });
+                        aiChatHistory.push({ role: "assistant", content: smsPreview });
+                        if (aiChatHistory.length > 8) aiChatHistory = aiChatHistory.slice(-8);
+                        return smsPreview;
+                    }
 
                   // 🔒 Fee Preview आते ही सीधा Bold + Exact PHP Report + Prior Arrears चेतावनी भेजें
                     if (fnName === 'prepare_fee_payment' && toolResult?.status === 'SUCCESS' && toolResult?.formatted_fee_report) {
@@ -1688,7 +1888,7 @@ const docMsg = msg.message.documentMessage;
                         if (!buf || buf.length < 100) throw new Error('PDF डाउनलोड नहीं हो सकी');
 
                         const safeName = (docMsg.fileName || `Document_${Date.now()}.pdf`).replace(/[^a-zA-Z0-9._-]/g, '_');
-                        const tmpPdfPath = path.join(os.tmpdir(), `jrd_grp_${Date.now()}_${safeName}`);
+                        const tmpPdfPath = path.join(GROUP_PDF_DIR, `jrd_grp_${Date.now()}_${safeName}`);
                         fs.writeFileSync(tmpPdfPath, buf);
 
                         setGroupPdf({
