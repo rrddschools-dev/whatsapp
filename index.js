@@ -4380,10 +4380,7 @@ const GEMINI_BOOK_MODEL = (process.env.GEMINI_BOOK_MODEL || 'gemini-2.5-flash').
 
 async function geminiBookJson(systemText, userText, timeoutMs = 15000) {
   if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY missing');
-  const isVertexKey = GEMINI_API_KEY.startsWith('AQ.');
-  const url = isVertexKey
-    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${GEMINI_BOOK_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`
-    : `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_BOOK_MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_BOOK_MODEL}:generateContent`;
 
   const res = await axios.post(url, {
     systemInstruction: { parts: [{ text: systemText }] },
@@ -4393,7 +4390,10 @@ async function geminiBookJson(systemText, userText, timeoutMs = 15000) {
       responseMimeType: 'application/json'
     }
   }, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': GEMINI_API_KEY
+    },
     timeout: timeoutMs
   });
 
