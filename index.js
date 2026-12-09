@@ -4529,25 +4529,6 @@ STRICT RULES:
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
-// 🩺 Live AI Health Check (Browser में /api/book-health खोलकर चेक करें)
-app.get('/api/book-health', async (req, res) => {
-  const report = {
-    gemini_key_type: GEMINI_API_KEY ? (GEMINI_API_KEY.startsWith('AQ.') ? 'Vertex_AQ' : 'AIStudio_AIza') : 'MISSING',
-    gemini_status: 'NOT_TESTED',
-    groq_status: GROQ_API_KEY ? 'KEY_SET' : 'MISSING'
-  };
-  if (GEMINI_API_KEY) {
-    try {
-      const out = await geminiBookJson('Return JSON {"ok":true,"hi":"नमस्ते"}', 'test', 8000);
-      report.gemini_status = 'LIVE_OK';
-      report.sample = out;
-    } catch (e) {
-      report.gemini_status = 'FAILED';
-      report.gemini_error = e.response?.data?.error?.message || e.message;
-    }
-  }
-  res.json(report);
-});
 
 // 5A. Pure 1-to-1 Batch Devanagari Translation (Gemini Primary + Live Groq Fallback)
 app.post('/api/book-translate-batch', async (req, res) => {
