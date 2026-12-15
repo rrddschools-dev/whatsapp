@@ -3420,6 +3420,44 @@ async function processQueue() {
                         console.error("❌ Teacher PDF बनाने/भेजने में त्रुटि:", pErr.message);
                     }
                 }
+                    // 🎯 D1. SERVVIDYA PERSONAL AI TUTOR (SCORE CARD SS + TUTOR TEXT + SWARA VOICE)
+                else if (item.type === 'SERVVIDYA_TUTOR_REPORT') {
+                    const caption = String(item.message || '').trim();
+                    let sentImg = false;
+
+                    if (item.imageBase64 && String(item.imageBase64).length > 200) {
+                        try {
+                            const cleanB64 = String(item.imageBase64).replace(/^data:image\/\w+;base64,/, '');
+                            const imgBuf = Buffer.from(cleanB64, 'base64');
+                            if (caption.length > 0 && caption.length <= 1000) {
+                                await sock.sendMessage(jid, { image: imgBuf, caption });
+                            } else {
+                                await sock.sendMessage(jid, { image: imgBuf, caption: '🏆 *ServVidya — Official Score Card*' });
+                                if (caption) {
+                                    await new Promise(r => setTimeout(r, 1200));
+                                    await sock.sendMessage(jid, { text: caption });
+                                }
+                            }
+                            sentImg = true;
+                        } catch (imgErr) {
+                            console.error('⚠️ ServVidya SS send error:', imgErr.message);
+                        }
+                    }
+
+                    if (!sentImg && caption) {
+                        await sock.sendMessage(jid, { text: caption });
+                    }
+
+                    if (item.voiceText && String(item.voiceText).trim().length > 0) {
+                        await new Promise(r => setTimeout(r, 1400));
+                        try { await sock.sendPresenceUpdate('recording', jid); } catch (e) {}
+                        const audioBuffer = await generateHindiVoiceNote(item.voiceText);
+                        try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
+                        if (audioBuffer) {
+                            await sock.sendMessage(jid, { audio: audioBuffer, mimetype: 'audio/ogg; codecs=opus', ptt: true });
+                        }
+                    }
+                }
                  // 🎯 D2. TEACHER, STUDENT ATTENDANCE & ONLINE PAYMENT ALERT (TEXT + SWARA AI VOICE)
 else if (item.type === 'ATTENDANCE_ALERT' || item.type === 'SUBJECT_MARKS_ALERT' || item.type === 'EXAM_ABSENT_ALERT' || item.type === 'STUDENT_ATTENDANCE' || item.type === 'TEACHER_ATTENDANCE' || item.type === 'ADMIN_PAYMENT_NOTIFICATION' || item.action === 'ONLINE_PAYMENT_ALERT') {
     if (item.message && item.message.trim().length > 0) {
@@ -3597,6 +3635,7 @@ app.post('/enqueue-message', (req, res) => {
         filename: body.filename || body.pdf_name || `Joining_Letter_${body.teacher_id || 'Teacher'}.pdf`,
         upiLink: body.upiLink || '',
         qrUrl: body.qrUrl || '',
+       imageBase64: body.imageBase64 || '',
         details: body.details || '',
         breakdown: Array.isArray(body.breakdown) ? body.breakdown : []
     });
