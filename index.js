@@ -1177,7 +1177,82 @@ function isDirectCancelText_(txt) {
     const t = String(txt || '').toLowerCase().replace(/[।.!?,]/g, ' ').replace(/\s+/g, ' ').trim();
     return /^(no|nahi|nahin|नहीं|cancel|रद्द|कैंसिल|mat karo|मत करो|roko|रोको|नहीं करना|छोड़ दो)$/.test(t);
 }
+// =========================================================================
+// 🌟 JRD DYNAMIC OFFICIAL TEACHER CARE & MOTIVATION ENGINE (ZERO-HARDCODE)
+// =========================================================================
+const teacherCareSessions = new Map();
+const TEACHER_CARE_TTL_MS = 2 * 60 * 60 * 1000;
 
+function isTeacherLeaveOrHealthContext_(text) {
+    const t = String(text || '').toLowerCase();
+    return /(छुट्टी|अवकाश|leave|नहीं\s*आ\s*(पाऊँगा|पाऊँगी|सकूँगा|सकूँगी|आऊँगा|आऊँगी|पाऊंगा|पाऊंगी|सकूंगा|सकूंगी|आऊंगा|आऊंगी)|आ\s*नहीं\s*(पाऊँगा|पाऊँगी|सकूँगा|सकूँगी)|तबीयत|tabiyat|तबियत|बुखार|bukhar|बीमार|bimar|सिरदर्द|पेट\s*दर्द|चक्कर|कमज़ोरी|कमजोरी|लेट\s*हो|late\s*ho|देर\s*हो|आ\s*रही|आ\s*रहा|आ\s*जाऊँगी|आ\s*जाऊँगा)/i.test(t);
+}
+
+async function generateDynamicOfficialTeacherMessage_(userData, userText, audioBase64 = null) {
+    const tName = String(userData?.name || userData?.teacher_name || 'शिक्षक').trim();
+    const tRole = String(userData?.designation || userData?.post || userData?.subject || 'शिक्षक').trim();
+    const honour = /(मैम|mam|ma'am|devi|देवी|कुमारी|श्रीमती|mrs|ms)/i.test(tName) ? 'मैम' : 'जी';
+
+    let spokenOrTyped = String(userText || '').trim();
+    if (audioBase64 && GROQ_API_KEY) {
+        try {
+            spokenOrTyped = await transcribeHindiAudioGroq(audioBase64);
+        } catch (e) {
+            console.error('⚠️ Teacher voice transcription error:', e.message);
+        }
+    }
+
+    const now = Date.now();
+    const dateNowStr = new Date().toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+    });
+    const timeNowStr = new Date().toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+    });
+
+    const prevRec = teacherCareSessions.get(tName);
+    const history = (prevRec && (now - prevRec.updatedAt) < TEACHER_CARE_TTL_MS && Array.isArray(prevRec.msgs))
+        ? prevRec.msgs.slice(-6)
+        : [];
+
+    const promptInput = spokenOrTyped || 'शिक्षक ने वॉइस/संदेश भेजा है लेकिन टेक्स्ट स्पष्ट नहीं है, विनम्रता से स्थिति पूछें।';
+
+    if (!GROQ_API_KEY) {
+        return `🏫 *J.R.D. PUBLIC SCHOOL, मरुई (वाराणसी)*\n📌 *आधिकारिक शिक्षक संवाद • ${dateNowStr}*\n━━━━━━━━━━━━━━━━━━━━━━━\nआदरणीय *${tName}* ${honour},\nकृपया स्थिति स्पष्ट करें ताकि हम उचित परामर्श व व्यवस्था कर सकें।\n━━━━━━━━━━━━━━━━━━━━━━━\n– *J.R.D. Public School Administration*`;
+    }
+
+    const sysPrompt =
+        `तुम J.R.D. Public School, मरुई (वाराणसी) के एक अत्यंत संवेदनशील, सम्मानजनक और बुद्धिमान स्कूल काउंसलर/कोऑर्डिनेटर हो। ` +
+        `तुम्हें एक पंजीकृत शिक्षक के संदेश का जवाब **पूर्ण ऑफिशियल फॉर्मेट** में तैयार करना है।\n` +
+        `शिक्षक का विवरण:\n- नाम: ${tName}\n- संबोधन: ${honour}\n- पद/विषय: ${tRole}\n- दिनांक व समय: ${dateNowStr}, ${timeNowStr}\n\n` +
+        `कड़े नियम (कोई हार्डकोड न हो, हर जवाब स्थिति के अनुसार ताज़ा व स्वाभाविक बने):\n` +
+        `1. पूरा आउटपुट एक **आधिकारिक स्कूल कम्युनिकेशन** जैसा होना चाहिए (ऊपर स्कूल व विषय/दिनांक की साफ़ हेडिंग, बीच में मानवीय संवाद, और नीचे सम्मानजनक समापन)।\n` +
+        `2. यदि शिक्षक ने छुट्टी या न आ पाने की बात कही है और स्थिति **गंभीर/तेज़ बीमारी** (जैसे तेज़ बुखार, चक्कर, अधिक अस्वस्थता, अस्पताल/आपात स्थिति) लगे, तो दबाव न डालें — पहले सेहत, दवा और आराम की सलाह दें।\n` +
+        `3. यदि स्थिति **हल्की परेशानी, थकान या सामान्य/अस्थायी कारण** जैसी लगे, तो आदरपूर्वक यह एहसास दिलाएँ कि उनके आने से कक्षाओं और बच्चों की पढ़ाई का प्रवाह व मोटिवेशन बना रहता है; यदि दवा/सहजता के बाद आ सकें तो ज़रूर पधारें, **5–10 मिनट की देरी भी हो जाए तो कोई संकोच न करें**, बस बता दें; और यदि वाकई न आ सकें तो भी संक्षेप में सूचित कर दें ताकि व्यवस्था हो सके।\n` +
+        `4. यदि शिक्षक आगे की चैट में बताएँ कि वे आ रहे हैं (चाहे थोड़े लेट ही सही) या आराम ही करेंगे, तो पिछली बातचीत के संदर्भ में उसी के अनुरूप गर्मजोशी व सम्मान से जवाब दें।\n` +
+        `5. भाषा शुद्ध, सहज और आदरपूर्ण हिंदी में हो; अनावश्यक लंबाई न बढ़ाएँ (लगभग 6–9 पंक्तियाँ)।`;
+
+    const messages = [{ role: 'system', content: sysPrompt }, ...history, { role: 'user', content: promptInput }];
+
+    const aiRes = await groqBookChat({ messages, temperature: 0.45, max_tokens: 450 }, 20000);
+    const officialMsg = (aiRes.data?.choices?.[0]?.message?.content || '').trim();
+
+    if (officialMsg) {
+        teacherCareSessions.set(tName, {
+            updatedAt: now,
+            msgs: [...history, { role: 'user', content: promptInput }, { role: 'assistant', content: officialMsg }].slice(-6)
+        });
+        return officialMsg;
+    }
+
+    return `🏫 *J.R.D. PUBLIC SCHOOL, मरुई (वाराणसी)*\n📌 *आधिकारिक शिक्षक संवाद • ${dateNowStr}*\n━━━━━━━━━━━━━━━━━━━━━━━\nआदरणीय *${tName}* ${honour},\nकृपया अपनी स्थिति संक्षेप में साझा करें ताकि हम उचित परामर्श व कक्षा व्यवस्था कर सकें।\n━━━━━━━━━━━━━━━━━━━━━━━\n– *J.R.D. Public School Administration*`;
+}
 async function askJrdAiBrain(userText, audioBase64 = null) {
     if (!GROQ_API_KEY) return "⚠️ सर्वर में GROQ_API_KEY सेट नहीं है। कृपया Environment Variables में GROQ_API_KEY जोड़ें।";
 
@@ -2081,7 +2156,31 @@ const docMsg = msg.message.documentMessage;
                     await sendReply(jid, credMessage);
                     return;
                 }
+const tNameCare = String(userData.name || userData.teacher_name || 'शिक्षक').trim();
+                const hasActiveCareChat = !!(
+                    teacherCareSessions.get(tNameCare) &&
+                    (Date.now() - teacherCareSessions.get(tNameCare).updatedAt) < TEACHER_CARE_TTL_MS
+                );
+                const isTeacherAudio = !!msg.message?.audioMessage;
+                const isMenuCommand = ['1', '2', '3', 'hi', 'hello', 'hii', 'नमस्ते', 'menu', 'id', 'password', 'pass'].includes(lowerText);
 
+                if (!isMenuCommand && (isTeacherLeaveOrHealthContext_(rawText) || isTeacherAudio || hasActiveCareChat)) {
+                    let audioB64 = null;
+                    if (isTeacherAudio) {
+                        const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+                        if (buf && buf.length > 100) audioB64 = buf.toString('base64');
+                    }
+
+                    const officialCareMsg = await generateDynamicOfficialTeacherMessage_(userData, rawText, audioB64);
+                    await sendReply(jid, officialCareMsg);
+
+                    if (aiGroupJid && sock && isBotReady) {
+                        await sendAiBoxReply(aiGroupJid, {
+                            text: `📢 *Teacher Care / Leave Thread:*\n• *शिक्षक:* ${tNameCare} (\`${senderPhone}\`)\n• *संदेश:* "${rawText || '[Voice Note]'}"`
+                        });
+                    }
+                    return;
+                }
                 const teacherMenu = `🏫 *J.R.D. PUBLIC SCHOOL (शिक्षक डेस्क)*\n` +
                     `━━━━━━━━━━━━━━━━━━━━━━━\n` +
                     `🙏 नमस्ते *${userData.name || 'शिक्षक'}* जी! आपका स्वागत है।\n\n` +
