@@ -1,5 +1,5 @@
 const makeWASocket = require('@whiskeysockets/baileys').default;
-const { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, generateWAMessageFromContent, proto } = require('@whiskeysockets/baileys');
+const { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, generateWAMessageFromContent, proto, normalizeMessageContent } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const qrcodeTerminal = require('qrcode-terminal');
 const QRCode = require('qrcode');
@@ -312,7 +312,7 @@ app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 const BOT_API_KEY = (process.env.BOT_API_KEY || '').trim();
-const PUBLIC_PATHS = new Set(['/', '/pay', '/qr', '/queue-status']);
+const PUBLIC_PATHS = new Set(['/', '/pay']);
 const BROWSER_ADMIN_PATHS = new Set(['/qr', '/reset-qr', '/queue-status', '/clear-lid-cache']);
 
 app.use((req, res, next) => {
@@ -537,41 +537,24 @@ if (prop.kind === 'ATTENDANCE') {
             return "⚠️ PDF फ़ाइल अस्थायी रूप से उपलब्ध नहीं है (या एक्सपायर हो गई)। कृपया ग्रुप में दोबारा PDF भेजें।";
         }
 
-        const pdfBuf = fs.readFileSync(prop.filePath);
         const fileName = prop.fileName || 'JRD_Document.pdf';
         const caption = prop.caption || `🏫 *J.R.D. PUBLIC SCHOOL, मरुई*\n📄 *${fileName}*`;
 
-        let sentOk = 0;
-        let sentFail = 0;
+        // PDF की स्थायी कॉपी, ताकि कतार पूरी होने तक फ़ाइल बनी रहे
+        fs.mkdirSync(BROADCAST_DIR, { recursive: true });
+        const storedPath = path.join(BROADCAST_DIR, `bc_${Date.now()}.pdf`);
+        fs.copyFileSync(prop.filePath, storedPath);
 
+        let queued = 0;
         for (const r of recipients) {
-            const norm = normalizeIndianPhone(r.phone);
-            if (!norm) { sentFail++; continue; }
-            const targetJid = norm + '@s.whatsapp.net';
-            try {
-                if (sock && isBotReady) {
-                    await sock.sendMessage(targetJid, {
-                        document: pdfBuf,
-                        mimetype: 'application/pdf',
-                        fileName: fileName,
-                        caption: caption
-                    });
-                    sentOk++;
-                    if (recipients.length > 1) {
-                        const delayMs = Math.floor(Math.random() * 2000) + 1500;
-                        await new Promise(res => setTimeout(res, delayMs));
-                    }
-                } else {
-                    sentFail++;
-                }
-            } catch (sendErr) {
-                console.error(`❌ PDF send fail [${norm}]:`, sendErr.message);
-                sentFail++;
-            }
+            if (!normalizeIndianPhone(r.phone)) continue;
+            messageQueue.push({ number: r.phone, type: 'BROADCAST_FILE', filePath: storedPath, fileName, caption, name: r.name || '' });
+            queued++;
         }
-
+        saveQueueToDisk();
         clearGroupPdf();
-        return `📄 *PDF ब्रॉडकास्ट पूर्ण!*\n━━━━━━━━━━━━━━━━━━━━━━━\n📌 *फ़ाइल:* \`${fileName}\`\n🎯 *लक्ष्य:* ${prop.targetLabel}\n✅ *भेजे गए:* ${sentOk}\n❌ *विफल:* ${sentFail}`;
+        processQueue();
+        return `📄 *PDF ब्रॉडकास्ट कतार में लग गया है!*\n━━━━━━━━━━━━━━━━━━━━━━━\n📌 *फ़ाइल:* \`${fileName}\`\n🎯 *लक्ष्य:* ${prop.targetLabel}\n👥 *कुल प्राप्तकर्ता:* ${queued}\n_संदेश रुक-रुक कर भेजे जाएँगे।_`;
     }
     if (prop.kind === 'BROADCAST_TEXT') {
         const recipients = Array.isArray(prop.recipients) ? prop.recipients : [];
@@ -1240,8 +1223,13 @@ async function generateDynamicOfficialTeacherMessage_(userData, userText, audioB
 
     const messages = [{ role: 'system', content: sysPrompt }, ...history, { role: 'user', content: promptInput }];
 
-    const aiRes = await groqBookChat({ messages, temperature: 0.45, max_tokens: 450 }, 20000);
-    const officialMsg = (aiRes.data?.choices?.[0]?.message?.content || '').trim();
+    let officialMsg = '';
+    try {
+        const aiRes = await groqBookChat({ messages, temperature: 0.45, max_tokens: 450 }, 20000);
+        officialMsg = (aiRes.data?.choices?.[0]?.message?.content || '').trim();
+    } catch (e) {
+        console.error('❌ Teacher Care AI error:', e.message);
+    }
 
     if (officialMsg) {
         teacherCareSessions.set(tName, {
@@ -1905,8 +1893,20 @@ async function startBot(skipRestore = false) {
             if (!jid || jid === 'status@broadcast') return;
             if (botSentIds.has(msg.key.id)) return; // खुद के रिप्लाई पर लूप रोकें
 
+            // 📦 Disappearing (24h/7d/90d) चैट के मैसेज wrapper के अंदर आते हैं — पहले खोलें
+            msg.message = normalizeMessageContent(msg.message);
+            const m0 = msg.message || {};
+            // 🛡️ सिर्फ़ असली टेक्स्ट / वॉइस / डॉक्यूमेंट (टाइमर, reaction, sticker, delete पर चुप)
+            if (!(m0.conversation || m0.extendedTextMessage?.text || m0.audioMessage || m0.documentMessage)) return;
+
+            // ⏳ रीकनेक्ट पर आए पुराने मैसेज का जवाब न दें
+            const ts = msg.messageTimestamp?.toNumber ? msg.messageTimestamp.toNumber() : Number(msg.messageTimestamp || 0);
+            if (ts && Date.now() / 1000 - ts > 10 * 60) return;
+
             const rawText = (msg.message.conversation || msg.message.extendedTextMessage?.text || '').trim();
             const lowerText = rawText.toLowerCase();
+            const isMenuWord = ['hi', 'hii', 'hiii', 'hy', 'hey', 'hello', 'helo', 'menu', 'start', 'namaste', 'namaskar', 'pranam', 'good morning', 'suprabhat', 'jai hind', 'हाय', 'हेलो', 'नमस्ते', 'नमस्कार', 'प्रणाम', 'जय हिंद', 'मेन्यू']
+                .includes(lowerText.replace(/[.!,।🙏]/g, '').trim());
 
            // 🤖 JRD AI COMMAND CENTER (Private Group: Text + Voice Note दोनों समझेगा)
             if (jid.endsWith('@g.us')) {
@@ -2021,6 +2021,12 @@ const docMsg = msg.message.documentMessage;
             }
             // 🛑 1. MANAGER STOP / START CONTROL (केवल आपके स्वयं भेजने पर - रजिस्टर्ड व अनरजिस्टर्ड सभी पर लागू)
             if (msg.key.fromMe) {
+                const link = lowerText.match(/^!link\s+([6-9]\d{9})$/);
+                if (link) {
+                    saveLidPhoneMapping(jid, link[1]);
+                    await sendReply(jid, `✅ आपका नंबर विद्यालय द्वारा सत्यापित कर दिया गया है। मेन्यू हेतु *Hi* भेजें।`);
+                    return;
+                }
                 if (lowerText === 'stop') {
                     pausedChats.set(jid, Date.now() + PAUSE_DURATION_MS);
                     await sendReply(jid, `⏸️ *ऑटो-हेल्पलाइन सेवा 45 मिनट के लिए रोकी गई है।*\nअब आप सीधे विद्यालय प्रबंधन से संवाद कर सकते हैं।\n_(पुनः चालू करने हेतु *START* लिखें)_`);
@@ -2052,27 +2058,10 @@ const docMsg = msg.message.documentMessage;
             console.log(`📱 संदेश प्राप्त | नंबर: [${senderPhone || 'अज्ञात'}] | पाठ: "${rawText}"`);
 
             if (!senderPhone) {
-                const possiblePhone = rawText.replace(/[^0-9]/g, '');
-
-                if (possiblePhone.length === 10 && /^[6-9]\d{9}$/.test(possiblePhone)) {
-                    try {
-                        const checkRoleData = await checkRegisteredNumber(possiblePhone);
-                        const checkRole = checkRoleData.role;
-                        if (checkRole === 'teacher' || checkRole === 'guardian') {
-                            saveLidPhoneMapping(jid, possiblePhone);
-                            await sendReply(jid, `🙏 *नमस्ते!*\n\nआपका मोबाइल नंबर (*${possiblePhone}*) सफलतापूर्वक पंजीकृत कर लिया गया है।\n\nकृपया मुख्य मेन्यू देखने हेतु **Hi** लिखकर भेजें।`);
-                        } else if (checkRole === 'unregistered') {
-                            await sendReply(jid, `🙏 *आदरणीय,*\n\nयह मोबाइल नंबर (*${possiblePhone}*) विद्यालय रिकॉर्ड में पंजीकृत नहीं है।\n\nकृपया सही पंजीकृत नंबर भेजें अथवा विद्यालय कार्यालय में संपर्क करें।`);
-                        } else {
-                            await sendReply(jid, `⚠️ सत्यापन प्रक्रिया में तकनीकी समस्या आई है। कृपया थोड़ी देर बाद पुनः प्रयास करें।`);
-                        }
-                    } catch (e) {
-                        await sendReply(jid, `⚠️ सत्यापन प्रक्रिया में त्रुटि हुई। कृपया थोड़ी देर बाद प्रयास करें।`);
-                    }
-                    return;
+                // 🔒 कोई भी नंबर टाइप करके दूसरे का डेटा न देख सके
+                if (isMenuWord) {
+                    await sendReply(jid, `🙏 *नमस्ते!*\n\nसुरक्षा कारणों से आपका नंबर स्वतः पहचाना नहीं जा सका। कृपया विद्यालय कार्यालय से अपना नंबर सत्यापित कराएँ।`);
                 }
-
-                await sendReply(jid, `🙏 *नमस्ते!*\n\nJ.R.D. Public School की डिजिटल हेल्पलाइन में आपका स्वागत है।\n\nसुरक्षा कारणों से आपका नंबर स्वतः पहचाना नहीं जा सका। कृपया अपना **10 अंकों का पंजीकृत मोबाइल नंबर** यहाँ टाइप करके भेजें (उदा: 9792649799)।`);
                 return;
             }
 
@@ -2104,6 +2093,7 @@ const docMsg = msg.message.documentMessage;
                     return;
                 }
 
+                if (!isMenuWord) return;
                 await sendReply(jid, `🏫 *J.R.D. PUBLIC SCHOOL, मरुई (वाराणसी)*\n━━━━━━━━━━━━━━━━━━━━━━━\n🙏 डिजिटल हेल्पलाइन में आपका स्वागत है!\n\nआपका मोबाइल नंबर (*${senderPhone}*) विद्यालय रिकॉर्ड में पंजीकृत नहीं है।\nकृपया विद्यालय कार्यालय में संपर्क करें।\n\nनए प्रवेश हेतु विकल्प संख्या भेजें:\n1️⃣ प्रवेश जानकारी\n2️⃣ स्कूल टाइमिंग\n3️⃣ प्रबंधक संदेश\n4️⃣ लोकेशन`);
                 return;
             }
@@ -2181,6 +2171,7 @@ const tNameCare = String(userData.name || userData.teacher_name || 'शिक्
                     }
                     return;
                 }
+                if (!isMenuWord) return;
                 const teacherMenu = `🏫 *J.R.D. PUBLIC SCHOOL (शिक्षक डेस्क)*\n` +
                     `━━━━━━━━━━━━━━━━━━━━━━━\n` +
                     `🙏 नमस्ते *${userData.name || 'शिक्षक'}* जी! आपका स्वागत है।\n\n` +
@@ -2339,7 +2330,7 @@ const tNameCare = String(userData.name || userData.teacher_name || 'शिक्
                 }
 
                 // 🔍 किसी एक खास बच्चे का विवरण देखना (#नाम या Enrolment No. द्वारा)
-                const isGreeting = ['hi', 'hello', 'hii', 'नमस्ते', 'प्रणाम', 'menu', 'start', 'good morning', 'suprabhat', 'जय हिंद', 'ok'].includes(lowerText);
+                const isGreeting = isMenuWord;
                 const isExactEnrollMatch = lowerText.length > 0 && registeredStudents.some(st => String(st.enrolment || '').trim().toLowerCase() === lowerText);
 
                 if (!isGreeting && (rawText.startsWith('#') || isExactEnrollMatch)) {
@@ -2400,6 +2391,7 @@ const tNameCare = String(userData.name || userData.teacher_name || 'शिक्
                     }
                 }
                 // 🎯 DEFAULT DYNAMIC GUARDIAN MENU (1 बच्चा या 2+ बच्चों के अनुसार खुद भाषा बदलेगा)
+                if (!isMenuWord && !shouldRunGuardianAi) return;
                 const opt1Label = isMultiChild ? 'सभी बच्चों की प्रोफाइल एवं फीस बकाया देखें' : 'बच्चे की प्रोफाइल एवं फीस बकाया देखें';
                 const opt2Label = isMultiChild ? 'सभी बच्चों की लॉगिन ID एवं Password देखें' : 'बच्चे की लॉगिन ID एवं Password देखें';
 
@@ -3176,6 +3168,21 @@ function loadQueueFromDisk() {
 }
 loadQueueFromDisk();
 
+// ⚙️ Environment Variables से बदलने योग्य सेटिंग (सेकंड में)
+const envNum = (key, def, min) => {
+    const n = Number(process.env[key]);
+    return Number.isFinite(n) && n >= min ? n : def;
+};
+const QUEUE_CFG = {
+    gapMin: envNum('GAP_MIN_SEC', 35, 20), gapMax: envNum('GAP_MAX_SEC', 60, 20),
+    feeMin: envNum('FEE_GAP_MIN_SEC', 45, 30), feeMax: envNum('FEE_GAP_MAX_SEC', 60, 30),
+    batchSize: envNum('BATCH_SIZE', 12, 1),
+    pauseMin: envNum('BATCH_PAUSE_MIN_SEC', 120, 60), pauseMax: envNum('BATCH_PAUSE_MAX_SEC', 180, 60)
+};
+const BROADCAST_DIR = path.join(__dirname, 'broadcast_files');
+const randSec = (a, b) => Math.round((a + Math.random() * Math.max(0, b - a)) * 1000);
+let sentInBatch = 0;
+
 async function processQueue() {
     if (isProcessingQueue || messageQueue.length === 0) return;
     isProcessingQueue = true;
@@ -3215,7 +3222,20 @@ async function processQueue() {
                     if (skipRetry) throw chkErr;
                 }
 
-              if (item.type === 'FEE_REMINDER_COMBO' || item.type === 'FEE_STRUCTURE_COMBO') {
+                if (item.type === 'BROADCAST_FILE') {
+                    if (!fs.existsSync(item.filePath)) {
+                        skipRetry = true;
+                        failReason = 'PDF फ़ाइल नहीं मिली';
+                        throw new Error(failReason);
+                    }
+                    await sock.sendMessage(jid, {
+                        document: fs.readFileSync(item.filePath),
+                        mimetype: 'application/pdf',
+                        fileName: item.fileName,
+                        caption: String(item.caption).split('{name}').join(item.name || 'अभिभावक')
+                    });
+                }
+                else if (item.type === 'FEE_REMINDER_COMBO' || item.type === 'FEE_STRUCTURE_COMBO') {
                     let voiceScript = item.voiceText || "";
                     if (item.type === 'FEE_REMINDER_COMBO') {
                         const dueBlockMatch = String(item.message || "").match(/\*बकाया विवरण:\*\s*([\s\S]*?)\n━/);
@@ -3579,7 +3599,7 @@ else if (item.type === 'ATTENDANCE_ALERT' || item.type === 'SUBJECT_MARKS_ALERT'
 // 🎯 E. BROADCAST (VOICE / PDF / TEXT) — [NATIONAL LEVEL STABLE & DYNAMIC ENGINE]
     else {
                     if (item.isCustomText || String(item.type || '').toUpperCase() === 'CUSTOM_TEXT') {
-                        const customBody = String(item.message || item.rawText || '').trim();
+                        const customBody = String(item.message || item.rawText || '').trim().split('{name}').join(item.name || 'अभिभावक');
                         if (customBody.length > 0) {
                             try { await sock.sendPresenceUpdate('composing', jid); } catch (e) {}
                             await new Promise(r => setTimeout(r, 800));
@@ -3681,17 +3701,24 @@ else if (item.type === 'ATTENDANCE_ALERT' || item.type === 'SUBJECT_MARKS_ALERT'
             }
             saveQueueToDisk();
 
-            // 🎯 स्मार्ट Anti-Ban गैप: सिर्फ मैसेज जाने या रीट्राई पर ही इंतज़ार करें (गैर-WhatsApp पर समय न गवाएँ)
-            if (messageQueue.length > 0 && !skipRetry) {
-                const isFeeReminder = (item.type === 'FEE_REMINDER_COMBO');
-                const minDelay = isFeeReminder ? 45000 : 20000;
-                const maxDelay = isFeeReminder ? 60000 : 30000;
-                const waitTime = Math.floor(Math.random() * (maxDelay - minDelay + 1)) + minDelay;
-                console.log(`⏱️ [${item.type}] पूरा। अगला संदेश ${Math.round(waitTime / 1000)} सेकंड बाद... (पेंडिंग: ${messageQueue.length})`);
+            // PDF के सारे संदेश निपटने पर फ़ाइल हटाएँ
+            if (item.filePath && item.type === 'BROADCAST_FILE' && !messageQueue.some(q => q.filePath === item.filePath)) {
+                try { fs.unlinkSync(item.filePath); } catch (e) {}
+            }
+
+            // 🎯 गैप कतार खाली होने पर भी लगेगा, ताकि एक-एक करके आए संदेश भी तेज़ न जाएँ
+            if (!skipRetry) {
+                const isFee = item.type === 'FEE_REMINDER_COMBO';
+                let waitTime = isFee ? randSec(QUEUE_CFG.feeMin, QUEUE_CFG.feeMax) : randSec(QUEUE_CFG.gapMin, QUEUE_CFG.gapMax);
+                if (++sentInBatch >= QUEUE_CFG.batchSize) {
+                    waitTime = randSec(QUEUE_CFG.pauseMin, QUEUE_CFG.pauseMax);
+                    sentInBatch = 0;
+                }
+                console.log(`⏱️ [${item.type}] पूरा। अगला अंतराल ${Math.round(waitTime / 1000)} सेकंड (पेंडिंग: ${messageQueue.length})`);
                 await new Promise(res => setTimeout(res, waitTime));
             }
         }
-    } // while (messageQueue.length > 0) बंद
+    } // while (messageQueue.length > 0) बंद
     isProcessingQueue = false;
 } // processQueue फ़ंक्शन बंद
 app.post('/enqueue-message', (req, res) => {
