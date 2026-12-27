@@ -3014,17 +3014,75 @@ function buildOfficialNoticePdfBuffer(title, message, recipientName, dateStr) {
             doc.text(`Recipient: ${cleanRecipient}`, doc.page.width - 200, 135, { align: 'right' });
             doc.moveTo(25, 150).lineTo(doc.page.width - 25, 150).strokeColor('#CBD5E1').stroke();
 
-            // Notice Message Body (टेक्स्ट को साफ़ और सही लाइनिंग में प्रिंट करना)
-            doc.fillColor('#0F172A').fontSize(10).font('Helvetica');
-            
-            let rawMsg = String(message || '').replace(/<br\s*[\/]?>/gi, '\n').replace(/\*/g, '');
-            let cleanBody = safePdfText(rawMsg, 'Official notice text detail.');
+           // Notice / Fee Statement Body (Clean Table + Multi-Line Engine)
+            const rawMsg = String(message || '')
+                .replace(/<br\s*\/?>/gi, '\n')
+                .replace(/\r\n/g, '\n')
+                .replace(/\*/g, '')
+                .replace(/₹/g, 'Rs. ')
+                .replace(/[^\x20-\x7E\n]/g, '');
 
-            doc.text(cleanBody, 35, 165, { 
-                width: doc.page.width - 70, 
-                lineGap: 5, 
-                align: 'left' 
-            });
+            const lines = rawMsg.split('\n');
+            const leftX = 35;
+            const boxW = doc.page.width - 70;
+            let curY = 160;
+            let sectionMode = 'NORMAL'; // PAID | PENDING | NORMAL
+
+            for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line) { curY += 6; continue; }
+
+                if (curY > doc.page.height - 105) {
+                    doc.addPage();
+                    doc.rect(15, 15, doc.page.width - 30, doc.page.height - 30).lineWidth(2).strokeColor(mainColor).stroke();
+                    doc.rect(19, 19, doc.page.width - 38, doc.page.height - 38).lineWidth(0.5).strokeColor(mainColor).stroke();
+                    curY = 35;
+                }
+
+                // 1. Section Heading Bars
+                if (/^(STUDENT DETAILS|1\.\s*PAID|2\.\s*PENDING)/i.test(line)) {
+                    if (/1\.\s*PAID/i.test(line)) sectionMode = 'PAID';
+                    else if (/2\.\s*PENDING/i.test(line)) sectionMode = 'PENDING';
+                    else sectionMode = 'NORMAL';
+
+                    const barBg = sectionMode === 'PAID' ? '#DCFCE7' : (sectionMode === 'PENDING' ? '#FEE2E2' : '#E2E8F0');
+                    const barFg = sectionMode === 'PAID' ? '#166534' : (sectionMode === 'PENDING' ? '#991B1B' : mainColor);
+
+                    doc.rect(leftX, curY, boxW, 18).fillColor(barBg).fill();
+                    doc.font('Helvetica-Bold').fontSize(9.5).fillColor(barFg).text(line, leftX + 8, curY + 4, { width: boxW - 16 });
+                    curY += 22;
+                    continue;
+                }
+
+                // 2. Summary Total Rows
+                if (/^(Total Received|Total Demand|Net Pending Due)/i.test(line)) {
+                    const isNetDue = /Net Pending Due/i.test(line);
+                    const sumBg = isNetDue ? '#FEE2E2' : '#F1F5F9';
+                    const sumFg = isNetDue ? '#B91C1C' : '#0F172A';
+                    doc.rect(leftX, curY, boxW, 18).fillColor(sumBg).fill();
+                    doc.font('Helvetica-Bold').fontSize(9.5).fillColor(sumFg).text(line, leftX + 8, curY + 4, { width: boxW - 16 });
+                    curY += 22;
+                    continue;
+                }
+
+                // 3. Fee Breakdown Key : Amount Table Row (e.g. "- April Tuition: Rs.300")
+                const kvMatch = line.match(/^-?\s*([^:]+):\s*(Rs\.?\s*[\d,]+.*)$/i);
+                if (kvMatch && (sectionMode === 'PAID' || sectionMode === 'PENDING')) {
+                    const labelTxt = kvMatch[1].trim();
+                    const amtTxt = kvMatch[2].trim();
+                    const amtColor = sectionMode === 'PAID' ? '#15803D' : '#B91C1C';
+
+                    doc.font('Helvetica').fontSize(9).fillColor('#1E293B').text(labelTxt, leftX + 8, curY + 2, { width: boxW - 130 });
+                    doc.font('Helvetica-Bold').fontSize(9).fillColor(amtColor).text(amtTxt, leftX + boxW - 120, curY + 2, { width: 112, align: 'right' });
+                    doc.moveTo(leftX, curY + 15).lineTo(leftX + boxW, curY + 15).lineWidth(0.4).strokeColor('#E2E8F0').stroke();
+                    curY += 16;
+                    continue;
+                }
+
+                // 4. Normal Line (Student Info / Note / General Circular)
+                doc.font('Helvetica').fontSize(9.2).fillColor('#0F172A').text(line, leftX + 2, curY, { width: boxW - 4, lineGap: 3 });
+                curY = doc.y + 4;
+            }
 
             // Footer Signature (हस्ताक्षर एवं मुहर)
             const sigY = doc.page.height - 75;
@@ -3658,7 +3716,7 @@ else if (item.type === 'ATTENDANCE_ALERT' || item.type === 'SUBJECT_MARKS_ALERT'
                             await sock.sendMessage(jid, {
                                 document: pdfBuffer,
                                 mimetype: 'application/pdf',
-                                fileName: `JRD_Notice_${Date.now()}.pdf`,
+                                fileName: item.fileName || `JRD_Notice_${Date.now()}.pdf`,
                                 caption: textBody
                             });
                         } else {
@@ -3758,7 +3816,8 @@ app.post('/enqueue-message', (req, res) => {
         // 🟢 टीचर वेलकम ऑडियो और पीडीएफ हेतु जोड़े गए पैरामीटर्स
         audio_url: body.audio_url || body.voice_url || '',
         pdf_url: body.pdf_url || body.document_url || '',
-        filename: body.filename || body.pdf_name || `Joining_Letter_${body.teacher_id || 'Teacher'}.pdf`,
+        fileName: body.fileName || '',
+        filename: body.filename || body.pdf_name || `Joining_Letter_${body.teacher_id || 'Teacher'}.pdf`,
         upiLink: body.upiLink || '',
         qrUrl: body.qrUrl || '',
        imageBase64: body.imageBase64 || '',
