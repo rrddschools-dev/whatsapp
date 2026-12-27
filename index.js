@@ -2884,49 +2884,145 @@ function buildBrandedFeePdfDoc(doc, data, opts) {
 }
 
 async function sendFeePdfReceipt(jid, data) {
-    return new Promise((resolve) => {
-        try {
-            const doc = new PDFDocument({ size: 'A5', margin: 20 });
-            let buffers = [];
+    return new Promise((resolve) => {
+        try {
+            const doc = new PDFDocument({ size: 'A4', margin: 30 });
+            let buffers = [];
 
-            doc.on('data', buffers.push.bind(buffers));
-            doc.on('end', async () => {
-                try {
-                    const pdfBuffer = Buffer.concat(buffers);
-                    if (sock && isBotReady) {
-                        const captionText = `🏫 *J.R.D. PUBLIC SCHOOL (MARUI, VARANASI)*\n🧾 छात्र *${data.name || data.studentName || ''}* की आधिकारिक फीस जमा रसीद।`;
-                        const sent = await sock.sendMessage(jid, {
-                            document: pdfBuffer,
-                            mimetype: 'application/pdf',
-                            fileName: `Fee_Receipt_${safePdfText(data.rid, 'RECEIPT')}.pdf`,
-                            caption: captionText
-                        });
-                        if (sent?.key?.id) {
-                            messageCache.set(sent.key.id, { documentMessage: { caption: captionText, fileName: `Fee_Receipt_${safePdfText(data.rid, 'RECEIPT')}.pdf` } });
-                        }
-                    }
-                    resolve();
-                } catch (e) {
-                    console.error('PDF Send Error:', e.message);
-                    resolve();
-                }
-            });
+            doc.on('data', buffers.push.bind(buffers));
+            doc.on('end', async () => {
+                try {
+                    const pdfBuffer = Buffer.concat(buffers);
+                    if (sock && isBotReady) {
+                        const stuNm = data.name || data.studentName || 'विद्यार्थी';
+                        const ridSafe = safePdfText(data.rid, 'RECEIPT');
+                        const captionText =
+                            `🏫 *जे.आर.डी. पब्लिक स्कूल, मरुई (वाराणसी)*\n` +
+                            `🧾 *आधिकारिक शुल्क जमा रसीद (PDF)*\n` +
+                            `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                            `👤 *विद्यार्थी:* *${stuNm}* (${data.className || data.class || '-'})\n` +
+                            `🆔 *रसीद सं.:* \`${ridSafe}\`\n` +
+                            `💰 *कुल जमा राशि:* *₹${Number(data.paid || data.amount || 0).toLocaleString('en-IN')}/-*\n` +
+                            `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                            `भवदीय,\n*लेखा कार्यालय — जे.आर.डी. पब्लिक स्कूल, मरुई*`;
 
-            buildBrandedFeePdfDoc(doc, data, {
-                headerColor: '#1A365D',
-                bandLabel: 'OFFICIAL FEE PAYMENT RECEIPT',
-                statusLabel: 'PAID OK',
-                totalLabel: 'TOTAL AMOUNT RECEIVED:',
-                totalAmount: data.paid || 0,
-                footerNote: 'This is an officially generated digital fee receipt from J.R.D. Public School Administration.'
-            });
+                        const sent = await sock.sendMessage(jid, {
+                            document: pdfBuffer,
+                            mimetype: 'application/pdf',
+                            fileName: `Fee_Receipt_${ridSafe}.pdf`,
+                            caption: captionText
+                        });
+                        if (sent?.key?.id) {
+                            messageCache.set(sent.key.id, { documentMessage: { caption: captionText, fileName: `Fee_Receipt_${ridSafe}.pdf` } });
+                        }
+                    }
+                    resolve();
+                } catch (e) {
+                    console.error('PDF Send Error:', e.message);
+                    resolve();
+                }
+            });
 
-            doc.end();
-        } catch (err) {
-            console.error('PDF Receipt Build Error:', err.message);
-            resolve();
-        }
-    });
+            const mainColor = '#1A365D';
+            const leftX = 35;
+            const boxW = doc.page.width - 70;
+
+            // Watermark
+            doc.save();
+            doc.rotate(-30, { origin: [doc.page.width / 2, doc.page.height / 2] });
+            doc.fillColor(mainColor).fillOpacity(0.03).fontSize(38).font('Helvetica-Bold');
+            doc.text('J.R.D. PUBLIC SCHOOL', doc.page.width / 2 - 220, doc.page.height / 2 - 20, { align: 'center' });
+            doc.restore();
+
+            // Double Official Border
+            doc.rect(15, 15, doc.page.width - 30, doc.page.height - 30).lineWidth(2).strokeColor(mainColor).stroke();
+            doc.rect(19, 19, doc.page.width - 38, doc.page.height - 38).lineWidth(0.5).strokeColor(mainColor).stroke();
+
+            // Header Banner
+            doc.rect(25, 25, doc.page.width - 50, 65).fillColor(mainColor).fill();
+            doc.fillColor('#FFFFFF').fontSize(22).font('Helvetica-Bold').text('J.R.D. PUBLIC SCHOOL', 25, 34, { align: 'center' });
+            doc.fontSize(8.5).font('Helvetica').text('Gram & Post - Marui, Cholapur, Varanasi (U.P.) - 221208', 25, 59, { align: 'center' });
+            doc.fontSize(8).font('Helvetica-Bold').text('UDISE: 09670804504 | AFFILIATED TO BASIC SHIKSHA PARISHAD U.P.', 25, 71, { align: 'center' });
+
+            // Title Band
+            doc.rect(25, 100, doc.page.width - 50, 24).fillColor('#DCFCE7').fill();
+            doc.fillColor('#166534').fontSize(11).font('Helvetica-Bold').text('OFFICIAL FEE PAYMENT RECEIPT (PAID)', 25, 107, { align: 'center' });
+
+            // Student & Receipt Meta Card
+            let curY = 136;
+            const halfW = boxW / 2;
+            const todayDate = data.timestamp || new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+            doc.rect(leftX, curY, boxW, 56).fillColor('#F8FAFC').fill();
+            doc.rect(leftX, curY, boxW, 56).lineWidth(0.7).strokeColor('#CBD5E1').stroke();
+            doc.moveTo(leftX + halfW, curY).lineTo(leftX + halfW, curY + 56).lineWidth(0.5).strokeColor('#CBD5E1').stroke();
+
+            const drawMeta = (x, y, k, v, valColor = '#0F172A') => {
+                doc.font('Helvetica-Bold').fontSize(8.2).fillColor('#475569').text(k, x, y, { width: 74 });
+                doc.font('Helvetica-Bold').fontSize(8.5).fillColor(valColor).text(safePdfText(v, 'N/A'), x + 72, y, { width: halfW - 84 });
+            };
+            drawMeta(leftX + 8, curY + 7,  'Student Name:', data.name || data.studentName || 'STUDENT');
+            drawMeta(leftX + 8, curY + 23, 'Class / Sec:',  data.className || data.class || 'N/A');
+            drawMeta(leftX + 8, curY + 39, 'Enrolment No.:', data.enroll || data.scholarNo || 'N/A');
+            drawMeta(leftX + halfW + 8, curY + 7,  'Receipt No.:', data.rid || 'N/A', mainColor);
+            drawMeta(leftX + halfW + 8, curY + 23, 'Session:',     data.session || '2026-27');
+            drawMeta(leftX + halfW + 8, curY + 39, 'Payment Date:', todayDate, '#15803D');
+            curY += 68;
+
+            // Fee Breakdown Table Header
+            doc.rect(leftX, curY, boxW, 20).fillColor(mainColor).fill();
+            doc.font('Helvetica-Bold').fontSize(9).fillColor('#FFFFFF').text('S.No.   Fee Head / Description', leftX + 8, curY + 5, { width: boxW - 120 });
+            doc.text('Amount Paid (INR)', leftX + boxW - 115, curY + 5, { width: 107, align: 'right' });
+            curY += 20;
+
+            const rows = Array.isArray(data.breakdown) ? data.breakdown : [];
+            const totalPaidAmt = Number(data.paid || data.amount || 0);
+
+            if (rows.length > 0) {
+                rows.forEach((row, idx) => {
+                    const amt = Number(row.received || row.amount || 0);
+                    const lbl = safePdfText(row.label || row.name || 'Tuition / School Fee', 'School Fee');
+                    if (idx % 2 === 1) doc.rect(leftX, curY, boxW, 18).fillColor('#F8FAFC').fill();
+                    doc.rect(leftX, curY, boxW, 18).lineWidth(0.4).strokeColor('#E2E8F0').stroke();
+                    doc.font('Helvetica').fontSize(8.8).fillColor('#1E293B').text(`${idx + 1}.    ${lbl}`, leftX + 8, curY + 4, { width: boxW - 125 });
+                    doc.font('Helvetica-Bold').fontSize(8.8).fillColor('#15803D').text(`Rs. ${amt.toLocaleString('en-IN')}/-`, leftX + boxW - 115, curY + 4, { width: 107, align: 'right' });
+                    curY += 18;
+                });
+            } else {
+                const cleanDet = safePdfText(String(data.details || '').replace(/<br\s*\/?>/gi, ' | '), 'School Fee Payment');
+                doc.rect(leftX, curY, boxW, 22).lineWidth(0.4).strokeColor('#E2E8F0').stroke();
+                doc.font('Helvetica').fontSize(8.8).fillColor('#1E293B').text(`1.    ${cleanDet}`, leftX + 8, curY + 6, { width: boxW - 125 });
+                doc.font('Helvetica-Bold').fontSize(8.8).fillColor('#15803D').text(`Rs. ${totalPaidAmt.toLocaleString('en-IN')}/-`, leftX + boxW - 115, curY + 6, { width: 107, align: 'right' });
+                curY += 22;
+            }
+
+            // Total Received Bar
+            doc.rect(leftX, curY, boxW, 24).fillColor('#DCFCE7').fill();
+            doc.rect(leftX, curY, boxW, 24).lineWidth(0.8).strokeColor('#86EFAC').stroke();
+            doc.font('Helvetica-Bold').fontSize(10).fillColor('#166534').text('TOTAL AMOUNT RECEIVED (PAID)', leftX + 8, curY + 7, { width: boxW - 130 });
+            doc.font('Helvetica-Bold').fontSize(11).fillColor('#15803D').text(`Rs. ${totalPaidAmt.toLocaleString('en-IN')}/-`, leftX + boxW - 120, curY + 6, { width: 112, align: 'right' });
+            curY += 36;
+
+            // Official Note
+            doc.rect(leftX, curY, boxW, 28).fillColor('#F8FAFC').fill();
+            doc.rect(leftX, curY, boxW, 28).lineWidth(0.5).strokeColor('#CBD5E1').stroke();
+            doc.font('Helvetica-Oblique').fontSize(8.2).fillColor('#334155').text(
+                'Note: Thank you for your timely fee payment. This is a computer-generated official receipt from J.R.D. Public School Accounts Office.',
+                leftX + 8, curY + 8, { width: boxW - 16 }
+            );
+
+            // Footer Signature & Seal
+            const sigY = doc.page.height - 75;
+            doc.fillColor('#0F172A').fontSize(9).font('Helvetica-Bold');
+            doc.text('Accounts Officer / Cashier', 35, sigY);
+            doc.text('Principal / Official Seal', doc.page.width - 160, sigY, { align: 'right' });
+            doc.fontSize(7.5).font('Helvetica-Oblique').fillColor('#64748B').text('J.R.D. Public School Administration - Verified Digital Receipt', 25, doc.page.height - 35, { align: 'center' });
+
+            doc.end();
+        } catch (err) {
+            console.error('PDF Receipt Build Error:', err.message);
+            resolve();
+        }
+    });
 }
 
 async function sendFeeReminderPdf(jid, data) {
