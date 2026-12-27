@@ -3014,7 +3014,7 @@ function buildOfficialNoticePdfBuffer(title, message, recipientName, dateStr) {
             doc.text(`Recipient: ${cleanRecipient}`, doc.page.width - 200, 135, { align: 'right' });
             doc.moveTo(25, 150).lineTo(doc.page.width - 25, 150).strokeColor('#CBD5E1').stroke();
 
-           // Notice / Fee Statement Body (Clean Table + Multi-Line Engine)
+           // Official Professional Fee Statement & Circular Layout Engine
             const rawMsg = String(message || '')
                 .replace(/<br\s*\/?>/gi, '\n')
                 .replace(/\r\n/g, '\n')
@@ -3022,66 +3022,146 @@ function buildOfficialNoticePdfBuffer(title, message, recipientName, dateStr) {
                 .replace(/₹/g, 'Rs. ')
                 .replace(/[^\x20-\x7E\n]/g, '');
 
-            const lines = rawMsg.split('\n');
             const leftX = 35;
             const boxW = doc.page.width - 70;
-            let curY = 160;
-            let sectionMode = 'NORMAL'; // PAID | PENDING | NORMAL
+            let curY = 158;
 
-            for (const rawLine of lines) {
-                const line = rawLine.trim();
-                if (!line) { curY += 6; continue; }
-
-                if (curY > doc.page.height - 105) {
+            const ensureSpace = (needed = 26) => {
+                if (curY + needed > doc.page.height - 95) {
                     doc.addPage();
                     doc.rect(15, 15, doc.page.width - 30, doc.page.height - 30).lineWidth(2).strokeColor(mainColor).stroke();
                     doc.rect(19, 19, doc.page.width - 38, doc.page.height - 38).lineWidth(0.5).strokeColor(mainColor).stroke();
                     curY = 35;
                 }
+            };
 
-                // 1. Section Heading Bars
-                if (/^(STUDENT DETAILS|1\.\s*PAID|2\.\s*PENDING)/i.test(line)) {
-                    if (/1\.\s*PAID/i.test(line)) sectionMode = 'PAID';
-                    else if (/2\.\s*PENDING/i.test(line)) sectionMode = 'PENDING';
-                    else sectionMode = 'NORMAL';
+            const isFeeStatement = /PAID FEE BREAKDOWN/i.test(rawMsg) && /PENDING FEE BREAKDOWN/i.test(rawMsg);
 
-                    const barBg = sectionMode === 'PAID' ? '#DCFCE7' : (sectionMode === 'PENDING' ? '#FEE2E2' : '#E2E8F0');
-                    const barFg = sectionMode === 'PAID' ? '#166534' : (sectionMode === 'PENDING' ? '#991B1B' : mainColor);
+            if (isFeeStatement) {
+                const lines = rawMsg.split('\n').map(l => l.trim()).filter(Boolean);
+                let stuName = cleanRecipient, stuFather = '-', stuClass = '-', stuEnroll = '-', stuSession = '-';
+                let totalReceived = 'Rs. 0', totalDemand = 'Rs. 0', netDue = 'Rs. 0';
+                let noteLine = 'Parents/Guardians are requested to clear the pending dues at the earliest.';
+                const paidItems = [];
+                const dueItems = [];
+                let mode = 'META';
 
-                    doc.rect(leftX, curY, boxW, 18).fillColor(barBg).fill();
-                    doc.font('Helvetica-Bold').fontSize(9.5).fillColor(barFg).text(line, leftX + 8, curY + 4, { width: boxW - 16 });
-                    curY += 22;
-                    continue;
+                for (const line of lines) {
+                    if (/^1\.\s*PAID/i.test(line)) { mode = 'PAID'; continue; }
+                    if (/^2\.\s*PENDING/i.test(line)) { mode = 'PENDING'; continue; }
+                    if (/^Note:/i.test(line)) { noteLine = line.replace(/^Note:\s*/i, '').trim(); mode = 'DONE'; continue; }
+
+                    if (mode === 'META') {
+                        const mName = line.match(/Name:\s*([^|]+)/i);
+                        const mFath = line.match(/Father:\s*([^|]+)/i);
+                        const mCls  = line.match(/Class:\s*([^|]+)/i);
+                        const mEnr  = line.match(/Enrolment:\s*([^|]+)/i);
+                        const mSes  = line.match(/Session:\s*(.+)$/i);
+                        if (mName) stuName = mName[1].trim();
+                        if (mFath) stuFather = mFath[1].trim();
+                        if (mCls)  stuClass = mCls[1].trim();
+                        if (mEnr)  stuEnroll = mEnr[1].trim();
+                        if (mSes)  stuSession = mSes[1].trim();
+                    } else if (mode === 'PAID') {
+                        const mTot = line.match(/^Total Received:\s*(.+)$/i);
+                        if (mTot) { totalReceived = mTot[1].trim(); continue; }
+                        const kv = line.match(/^-?\s*([^:]+):\s*(.+)$/);
+                        if (kv) paidItems.push({ label: kv[1].trim(), amt: kv[2].trim() });
+                    } else if (mode === 'PENDING') {
+                        const mDem = line.match(/Total Demand:\s*([^|]+)/i);
+                        const mNet = line.match(/Net Pending Due:\s*(.+)$/i);
+                        if (mDem || mNet) {
+                            if (mDem) totalDemand = mDem[1].trim();
+                            if (mNet) netDue = mNet[1].trim();
+                            continue;
+                        }
+                        const kv = line.match(/^-?\s*([^:]+):\s*(.+)$/);
+                        if (kv) dueItems.push({ label: kv[1].trim(), amt: kv[2].trim() });
+                    }
                 }
 
-                // 2. Summary Total Rows
-                if (/^(Total Received|Total Demand|Net Pending Due)/i.test(line)) {
-                    const isNetDue = /Net Pending Due/i.test(line);
-                    const sumBg = isNetDue ? '#FEE2E2' : '#F1F5F9';
-                    const sumFg = isNetDue ? '#B91C1C' : '#0F172A';
-                    doc.rect(leftX, curY, boxW, 18).fillColor(sumBg).fill();
-                    doc.font('Helvetica-Bold').fontSize(9.5).fillColor(sumFg).text(line, leftX + 8, curY + 4, { width: boxW - 16 });
-                    curY += 22;
-                    continue;
+                // 1. Official Student Details Card
+                const halfW = boxW / 2;
+                doc.rect(leftX, curY, boxW, 56).fillColor('#F8FAFC').fill();
+                doc.rect(leftX, curY, boxW, 56).lineWidth(0.7).strokeColor('#CBD5E1').stroke();
+                doc.moveTo(leftX + halfW, curY).lineTo(leftX + halfW, curY + 56).lineWidth(0.5).strokeColor('#CBD5E1').stroke();
+
+                const drawMeta = (x, y, k, v) => {
+                    doc.font('Helvetica-Bold').fontSize(8.2).fillColor('#475569').text(k, x, y, { width: 72 });
+                    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0F172A').text(v, x + 70, y, { width: halfW - 82 });
+                };
+                drawMeta(leftX + 8, curY + 7,  'Student Name:', stuName);
+                drawMeta(leftX + 8, curY + 23, 'Class / Sec:',  stuClass);
+                drawMeta(leftX + 8, curY + 39, 'Session:',      stuSession);
+                drawMeta(leftX + halfW + 8, curY + 7,  "Father's Name:", stuFather);
+                drawMeta(leftX + halfW + 8, curY + 23, 'Enrolment No.:', stuEnroll);
+                drawMeta(leftX + halfW + 8, curY + 39, 'Statement Date:', cleanDate);
+                curY += 66;
+
+                // Helper: Render Professional 2-Column Ledger Table
+                const drawLedgerTable = (heading, items, headBg, amtColor, totalLabel, totalVal, totalBg) => {
+                    ensureSpace(50);
+                    doc.rect(leftX, curY, boxW, 20).fillColor(headBg).fill();
+                    doc.font('Helvetica-Bold').fontSize(9).fillColor('#FFFFFF').text(heading, leftX + 8, curY + 5, { width: boxW - 110 });
+                    doc.text('Amount (INR)', leftX + boxW - 105, curY + 5, { width: 97, align: 'right' });
+                    curY += 20;
+
+                    if (items.length === 0) {
+                        ensureSpace(18);
+                        doc.rect(leftX, curY, boxW, 18).lineWidth(0.5).strokeColor('#CBD5E1').stroke();
+                        doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#64748B').text('Nil / No entries', leftX + 8, curY + 5);
+                        curY += 18;
+                    } else {
+                        items.forEach((it, idx) => {
+                            ensureSpace(18);
+                            if (idx % 2 === 1) doc.rect(leftX, curY, boxW, 17).fillColor('#F8FAFC').fill();
+                            doc.rect(leftX, curY, boxW, 17).lineWidth(0.4).strokeColor('#E2E8F0').stroke();
+                            doc.font('Helvetica').fontSize(8.5).fillColor('#1E293B').text(`${idx + 1}.  ${it.label}`, leftX + 8, curY + 4, { width: boxW - 125 });
+                            doc.font('Helvetica-Bold').fontSize(8.5).fillColor(amtColor).text(it.amt, leftX + boxW - 115, curY + 4, { width: 107, align: 'right' });
+                            curY += 17;
+                        });
+                    }
+
+                    ensureSpace(22);
+                    doc.rect(leftX, curY, boxW, 20).fillColor(totalBg).fill();
+                    doc.rect(leftX, curY, boxW, 20).lineWidth(0.7).strokeColor('#CBD5E1').stroke();
+                    doc.font('Helvetica-Bold').fontSize(9).fillColor('#0F172A').text(totalLabel, leftX + 8, curY + 5, { width: boxW - 130 });
+                    doc.font('Helvetica-Bold').fontSize(9.5).fillColor(amtColor).text(totalVal, leftX + boxW - 120, curY + 5, { width: 112, align: 'right' });
+                    curY += 28;
+                };
+
+                // 2. Paid & Pending Tables
+                drawLedgerTable('1. FEE RECEIVED BREAKDOWN (PAID)', paidItems, '#166534', '#15803D', 'TOTAL FEE RECEIVED', totalReceived, '#DCFCE7');
+                drawLedgerTable('2. PENDING FEE BREAKDOWN (DUE)', dueItems, '#991B1B', '#B91C1C', 'NET PENDING BALANCE', netDue, '#FEE2E2');
+
+                // 3. 3-Column Financial Summary Strip
+                ensureSpace(46);
+                const col3 = boxW / 3;
+                const drawSumBox = (x, label, val, bg, fg) => {
+                    doc.rect(x, curY, col3 - 4, 38).fillColor(bg).fill();
+                    doc.rect(x, curY, col3 - 4, 38).lineWidth(0.7).strokeColor('#CBD5E1').stroke();
+                    doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#475569').text(label, x + 4, curY + 6, { width: col3 - 12, align: 'center' });
+                    doc.font('Helvetica-Bold').fontSize(11).fillColor(fg).text(val, x + 4, curY + 19, { width: col3 - 12, align: 'center' });
+                };
+                drawSumBox(leftX,            'TOTAL PERIOD DEMAND', totalDemand,   '#F1F5F9', '#0F172A');
+                drawSumBox(leftX + col3 + 2, 'TOTAL RECEIVED',      totalReceived, '#F0FDF4', '#15803D');
+                drawSumBox(leftX + col3 * 2 + 4, 'NET PAYABLE DUE', netDue,        '#FEF2F2', '#B91C1C');
+                curY += 46;
+
+                // 4. Official Note Box
+                ensureSpace(34);
+                doc.rect(leftX, curY, boxW, 28).fillColor('#F8FAFC').fill();
+                doc.rect(leftX, curY, boxW, 28).lineWidth(0.5).strokeColor('#CBD5E1').stroke();
+                doc.font('Helvetica-Oblique').fontSize(8.2).fillColor('#334155').text(`Note: ${noteLine}`, leftX + 8, curY + 8, { width: boxW - 16, align: 'left' });
+            } else {
+                // Fallback for Regular Official Circulars / Notices
+                for (const rawLine of rawMsg.split('\n')) {
+                    const line = rawLine.trim();
+                    if (!line) { curY += 6; continue; }
+                    ensureSpace(18);
+                    doc.font('Helvetica').fontSize(9.5).fillColor('#0F172A').text(line, leftX + 2, curY, { width: boxW - 4, lineGap: 4 });
+                    curY = doc.y + 4;
                 }
-
-                // 3. Fee Breakdown Key : Amount Table Row (e.g. "- April Tuition: Rs.300")
-                const kvMatch = line.match(/^-?\s*([^:]+):\s*(Rs\.?\s*[\d,]+.*)$/i);
-                if (kvMatch && (sectionMode === 'PAID' || sectionMode === 'PENDING')) {
-                    const labelTxt = kvMatch[1].trim();
-                    const amtTxt = kvMatch[2].trim();
-                    const amtColor = sectionMode === 'PAID' ? '#15803D' : '#B91C1C';
-
-                    doc.font('Helvetica').fontSize(9).fillColor('#1E293B').text(labelTxt, leftX + 8, curY + 2, { width: boxW - 130 });
-                    doc.font('Helvetica-Bold').fontSize(9).fillColor(amtColor).text(amtTxt, leftX + boxW - 120, curY + 2, { width: 112, align: 'right' });
-                    doc.moveTo(leftX, curY + 15).lineTo(leftX + boxW, curY + 15).lineWidth(0.4).strokeColor('#E2E8F0').stroke();
-                    curY += 16;
-                    continue;
-                }
-
-                // 4. Normal Line (Student Info / Note / General Circular)
-                doc.font('Helvetica').fontSize(9.2).fillColor('#0F172A').text(line, leftX + 2, curY, { width: boxW - 4, lineGap: 3 });
-                curY = doc.y + 4;
             }
 
             // Footer Signature (हस्ताक्षर एवं मुहर)
