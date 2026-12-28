@@ -3590,7 +3590,26 @@ async function processQueue() {
                     let textBreakdownDetails = textItems.length > 0 ? textItems.join('\n') : (cleanDet || `• *फीस जमा:* ₹${paidAmount}/-`);
                     let voiceBreakdownText = voiceFeeList.length > 0 ? "जमा की गई मदों का विवरण इस प्रकार है: " + voiceFeeList.join(', ') + "। " : "";
 
-                   let textToSend = item.message || `🏫 *J.R.D. PUBLIC SCHOOL*\n📍 *मरुई, वाराणसी (उ.प्र.)*\n🧾 *आधिकारिक फीस जमा रसीद*\n━━━━━━━━━━━━━━━━━━━━━━━\n👤 *छात्र का नाम:* *${studentNameClean}*\n🏫 *कक्षा:* ${item.className || item.class || 'N/A'}\n📅 *सत्र:* ${item.session || '2026-27'}\n🆔 *रसीद संख्या:* \`${item.rid || 'N/A'}\`\n💰 *कुल जमा राशि:* ₹${paidAmount}/-\n\n📊 *जमा फीस मदवार विवरण (Fee Breakdown):*\n${textBreakdownDetails}\n━━━━━━━━━━━━━━━━━━━━━━━\n_आपकी जमा फीस की डिजिटल PDF रसीद ऊपर संलग्न है।_\nधन्यवाद! - JRD Management`;
+                   const studentNameClean = String(item.name || item.studentName || 'छात्र')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const textToSend =
+    `🏫 *J.R.D. PUBLIC SCHOOL*\n` +
+    `📍 *मरुई, वाराणसी (उ.प्र.)*\n` +
+    `🧾 *आधिकारिक फीस जमा रसीद*\n` +
+    `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+    `👤 *नाम:* *${studentNameClean}*\n` +
+    `🏫 *कक्षा:* ${item.className || item.class || 'N/A'}\n` +
+    `📅 *सत्र:* ${item.session || '2026-27'}\n` +
+    `🆔 *रसीद संख्या:* \`${item.rid || 'N/A'}\`\n` +
+    `💰 *कुल जमा राशि:* ₹${paidAmount}/-\n\n` +
+    `📊 *जमा फीस मदवार विवरण (Fee Breakdown):*\n` +
+    `${textBreakdownDetails}\n` +
+    `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+    `_आपकी जमा फीस की डिजिटल PDF रसीद ऊपर संलग्न है।_\n` +
+    `धन्यवाद! - JRD Management`;
 
                     // 1️⃣ पहले Swara Hindi Voice Note
                     let voiceScript = `नमस्ते! प्रिय अभिभावक, जे आर डी पब्लिक स्कूल मरुई में आपके प्रिय बच्चे ${studentNameClean} की कुल ${paidAmount} रुपये फीस सफलतापूर्वक जमा कर ली गई है। ${voiceBreakdownText}डिजिटल रसीद एवं बहीखाता विवरण संदेश में नीचे संलग्न है। धन्यवाद!`;
