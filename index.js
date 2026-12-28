@@ -3994,14 +3994,14 @@ app.post('/enqueue-message', (req, res) => {
         qrUrl: body.qrUrl || '',
        imageBase64: body.imageBase64 || '',
       date: body.date || '',
-        timestamp: body.timestamp || '',
+       timestamp: body.timestamp || '',
         details: body.details || '',
-       details: body.details || '',
         breakdown: Array.isArray(body.breakdown) ? body.breakdown : []
     });
     saveQueueToDisk();
     processQueue();
     return res.status(200).json({ status: 'queued', queue_length: messageQueue.length });
+});
 // 🚀 ENTERPRISE BULK QUEUE: Poori class ka marks data ek sath lekar memory queue me daalega
 app.post('/enqueue-bulk-marks', (req, res) => {
     try {
