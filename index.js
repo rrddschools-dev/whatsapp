@@ -3996,11 +3996,12 @@ app.post('/enqueue-message', (req, res) => {
       date: body.date || '',
         timestamp: body.timestamp || '',
         details: body.details || '',
+       details: body.details || '',
         breakdown: Array.isArray(body.breakdown) ? body.breakdown : []
     });
     saveQueueToDisk();
-    return res.status(200).json({ status: 'queued', queue_length: messageQueue.length });
-});
+    processQueue();
+    return res.status(200).json({ status: 'queued', queue_length: messageQueue.length });
 // 🚀 ENTERPRISE BULK QUEUE: Poori class ka marks data ek sath lekar memory queue me daalega
 app.post('/enqueue-bulk-marks', (req, res) => {
     try {
