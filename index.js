@@ -3600,10 +3600,11 @@ async function processQueue() {
                         await new Promise(res => setTimeout(res, 1200));
                     }
 
-                    // 2️⃣ उसके ठीक नीचे Official A4 PDF + Breakdown Text Caption
+                   // 2️⃣ उसके ठीक नीचे Official A4 PDF + Breakdown Text Caption
                     await sendFeePdfReceipt(jid, item, textToSend);
+                }
 
-                // 🎯 D. TEACHER WELCOME (TEXT + SWARA AI VOICE + 100% BRANDED OFFICIAL JOINING LETTER PDF)
+                // 🎯 D. TEACHER WELCOME (TEXT + SWARA AI VOICE + 100% BRANDED OFFICIAL JOINING LETTER PDF)
                 else if (item.type === 'TEACHER_WELCOME' || item.action === 'save_teacher') {
                     // 1. टेक्स्ट मैसेज भेजें
                     if (item.message && item.message.trim().length > 0) {
@@ -3996,9 +3997,8 @@ app.post('/enqueue-message', (req, res) => {
         timestamp: body.timestamp || '',
         details: body.details || '',
         breakdown: Array.isArray(body.breakdown) ? body.breakdown : []
-  saveQueueToDisk();
-    processQueue();
-
+    });
+    saveQueueToDisk();
     return res.status(200).json({ status: 'queued', queue_length: messageQueue.length });
 });
 // 🚀 ENTERPRISE BULK QUEUE: Poori class ka marks data ek sath lekar memory queue me daalega
