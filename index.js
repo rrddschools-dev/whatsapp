@@ -3590,7 +3590,7 @@ async function processQueue() {
                     let textBreakdownDetails = textItems.length > 0 ? textItems.join('\n') : (cleanDet || `• *फीस जमा:* ₹${paidAmount}/-`);
                     let voiceBreakdownText = voiceFeeList.length > 0 ? "जमा की गई मदों का विवरण इस प्रकार है: " + voiceFeeList.join(', ') + "। " : "";
 
-                   const studentNameClean = String(item.name || item.studentName || 'छात्र')
+                   studentNameClean = String(studentNameClean || 'छात्र')
     .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
