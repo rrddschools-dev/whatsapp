@@ -3600,9 +3600,10 @@ async function processQueue() {
                     const voiceBreakdownText = voiceFeeList.length > 0 ? "जमा की गई मदों का विवरण इस प्रकार है: " + voiceFeeList.join(', ') + "। " : "";
 
                     // 1️⃣ Standalone Full-Width Official Text Receipt
-                    const textToSend =
-                        `🏛️ *J.R.D. PUBLIC SCHOOL, मरुई (वाराणसी)*\n` +
-                        `🧾 *आधिकारिक शुल्क जमा रसीद (FEE RECEIPT)*\n` +
+                   const textToSend =
+                        `🏛️ *J.R.D. PUBLIC SCHOOL*\n` +
+                        `📍 *मरुई, वाराणसी (उ.प्र.)*\n` +
+                        `🧾 *आधिकारिक शुल्क जमा रसीद*\n` +
                         `━━━━━━━━━━━━━━━━━━━━━━━\n` +
                         `👤 *विद्यार्थी का नाम:* *${studentNameClean}*\n` +
                         `🏫 *कक्षा:* ${item.className || item.class || 'N/A'}\n` +
