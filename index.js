@@ -2883,7 +2883,7 @@ function buildBrandedFeePdfDoc(doc, data, opts) {
     doc.text('OFFICIAL SEAL & STAMP', doc.page.width - 115, footerY + 8, { width: 95, align: 'center' });
 }
 
-async function sendFeePdfReceipt(jid, data, customCaption = '') {
+async function sendFeePdfReceipt(jid, data) {
     return new Promise((resolve) => {
         try {
             const doc = new PDFDocument({ size: 'A4', margin: 30 });
@@ -2895,13 +2895,17 @@ async function sendFeePdfReceipt(jid, data, customCaption = '') {
                     const pdfBuffer = Buffer.concat(buffers);
                     if (sock && isBotReady) {
                         const stuNm = data.name || data.studentName || 'Student';
-                        const safeStuName = safePdfText(stuNm, 'Student').replace(/\s+/g, '_').replace(/[^A-Za-z0-9_-]/g, '');
-                        const ridSafe = safePdfText(data.rid, 'RECEIPT').replace(/[^A-Za-z0-9_-]/g, '');
+                        const safeStuName = safePdfText(stuNm, 'Student')
+                            .replace(/\s+/g, '_')
+                            .replace(/[^A-Za-z0-9_-]/g, '') || 'Student';
+                        const ridSafe = safePdfText(data.rid, 'RECEIPT')
+                            .replace(/[^A-Za-z0-9_-]/g, '') || 'RECEIPT';
                         const pdfFileName = `Fee_Receipt_${safeStuName}_${ridSafe}.pdf`;
+                        const paidAmt = Number(data.paid || data.amount || 0).toLocaleString('en-IN');
 
-                        const captionText = (customCaption && String(customCaption).trim().length > 0)
-                            ? String(customCaption).trim()
-                            : `🏫 *J.R.D. PUBLIC SCHOOL (MARUI, VARANASI)*\n🧾 छात्र *${stuNm}* की आधिकारिक फीस जमा रसीद।`;
+                        const captionText =
+                            `💰 *कुल जमा राशि:* *₹${paidAmt}/-*\n` +
+                            `🧾 *रसीद संख्या:* \`${ridSafe}\``;
 
                         const sent = await sock.sendMessage(jid, {
                             document: pdfBuffer,
@@ -2910,7 +2914,9 @@ async function sendFeePdfReceipt(jid, data, customCaption = '') {
                             caption: captionText
                         });
                         if (sent?.key?.id) {
-                            messageCache.set(sent.key.id, { documentMessage: { caption: captionText, fileName: pdfFileName } });
+                            messageCache.set(sent.key.id, {
+                                documentMessage: { caption: captionText, fileName: pdfFileName }
+                            });
                         }
                     }
                     resolve();
@@ -2948,7 +2954,7 @@ async function sendFeePdfReceipt(jid, data, customCaption = '') {
             // Student & Receipt Meta Card
             let curY = 136;
             const halfW = boxW / 2;
-            const todayDate = data.timestamp || new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+            const todayDate = data.timestamp || data.date || new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
             doc.rect(leftX, curY, boxW, 56).fillColor('#F8FAFC').fill();
             doc.rect(leftX, curY, boxW, 56).lineWidth(0.7).strokeColor('#CBD5E1').stroke();
             doc.moveTo(leftX + halfW, curY).lineTo(leftX + halfW, curY + 56).lineWidth(0.5).strokeColor('#CBD5E1').stroke();
@@ -3565,65 +3571,67 @@ async function processQueue() {
 
                     await sendAdmissionOrPromotionPdf(jid, item);
                 }
+// 🎯 C. FEE PAYMENT RECEIPT
+                else if (item.type === 'FEE_RECEIPT' || item.type === 'PAYMENT' || (parseFloat(item.paid) > 0 && item.rid)) {
+                    const cleanDet = (item.details || '').replace(/<br\s*\/?>/gi, "\n");
+                    const studentNameClean = String(item.name || item.studentName || 'विद्यार्थी')
+                        .replace(/[\r\n]+/g, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                    const paidAmount = Number(item.paid || item.amount || 0);
+                    const paidFormatted = paidAmount.toLocaleString('en-IN');
 
-                // 🎯 C. FEE PAYMENT RECEIPT
-                else if (item.type === 'FEE_RECEIPT' || item.type === 'PAYMENT' || (parseFloat(item.paid) > 0 && item.rid)) {
-                    let cleanDet = (item.details || '').replace(/<br>/g, "\n");
-                    let studentNameClean = item.name || item.studentName || 'छात्र';
-                    let paidAmount = item.paid || item.amount || 0;
+                    const breakdownList = Array.isArray(item.breakdown) ? item.breakdown : [];
+                    const voiceFeeList = [];
+                    const textItems = [];
 
-                    let breakdownList = Array.isArray(item.breakdown) ? item.breakdown : [];
-                    let voiceFeeList = [];
-                    let textItems = [];
+                    if (breakdownList.length > 0) {
+                        breakdownList.forEach(b => {
+                            const amt = parseFloat(b.received || b.amount || 0);
+                            if (amt > 0) {
+                                const labelName = b.label || 'शुल्क';
+                                voiceFeeList.push(`${labelName} ${amt} रुपये`);
+                                textItems.push(`• *${labelName}:* ₹${amt.toLocaleString('en-IN')}/-`);
+                            }
+                        });
+                    }
 
-                    if (breakdownList.length > 0) {
-                        breakdownList.forEach(b => {
-                            let amt = parseFloat(b.received || b.amount || 0);
-                            if (amt > 0) {
-                                let labelName = b.label || 'शुल्क';
-                                voiceFeeList.push(`${labelName} ${amt} रुपये`);
-                                textItems.push(`• *${labelName}:* ₹${amt}/-`);
-                            }
-                        });
-                    }
+                    const textBreakdownDetails = textItems.length > 0 ? textItems.join('\n') : (cleanDet || `• *फीस जमा:* ₹${paidFormatted}/-`);
+                    const voiceBreakdownText = voiceFeeList.length > 0 ? "जमा की गई मदों का विवरण इस प्रकार है: " + voiceFeeList.join(', ') + "। " : "";
 
-                    let textBreakdownDetails = textItems.length > 0 ? textItems.join('\n') : (cleanDet || `• *फीस जमा:* ₹${paidAmount}/-`);
-                    let voiceBreakdownText = voiceFeeList.length > 0 ? "जमा की गई मदों का विवरण इस प्रकार है: " + voiceFeeList.join(', ') + "। " : "";
+                    // 1️⃣ Standalone Full-Width Official Text Receipt
+                    const textToSend =
+                        `🏛️ *J.R.D. PUBLIC SCHOOL, मरुई (वाराणसी)*\n` +
+                        `🧾 *आधिकारिक शुल्क जमा रसीद (FEE RECEIPT)*\n` +
+                        `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                        `👤 *विद्यार्थी का नाम:* *${studentNameClean}*\n` +
+                        `🏫 *कक्षा:* ${item.className || item.class || 'N/A'}\n` +
+                        `📅 *सत्र:* ${item.session || '2026-27'}\n` +
+                        `🆔 *रसीद संख्या:* \`${item.rid || 'N/A'}\`\n` +
+                        `💰 *कुल जमा राशि:* *₹${paidFormatted}/-*\n\n` +
+                        `📊 *जमा शुल्क का मदवार विवरण:*\n` +
+                        `${textBreakdownDetails}\n` +
+                        `━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                        `_आपकी डिजिटल PDF रसीद नीचे संलग्न है।_\n` +
+                        `भवदीय,\n` +
+                        `*लेखा कार्यालय — J.R.D. Public School, मरुई*`;
 
-                   studentNameClean = String(studentNameClean || 'छात्र')
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+                    await sock.sendMessage(jid, { text: textToSend });
+                    await new Promise(res => setTimeout(res, 1200));
 
-const textToSend =
-    `🏫 *J.R.D. PUBLIC SCHOOL*\n` +
-    `📍 *मरुई, वाराणसी (उ.प्र.)*\n` +
-    `🧾 *आधिकारिक फीस जमा रसीद*\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `👤 *नाम:* *${studentNameClean}*\n` +
-    `🏫 *कक्षा:* ${item.className || item.class || 'N/A'}\n` +
-    `📅 *सत्र:* ${item.session || '2026-27'}\n` +
-    `🆔 *रसीद संख्या:* \`${item.rid || 'N/A'}\`\n` +
-    `💰 *कुल जमा राशि:* ₹${paidAmount}/-\n\n` +
-    `📊 *जमा फीस मदवार विवरण (Fee Breakdown):*\n` +
-    `${textBreakdownDetails}\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `_आपकी जमा फीस की डिजिटल PDF रसीद ऊपर संलग्न है।_\n` +
-    `धन्यवाद! - JRD Management`;
-
-                    // 1️⃣ पहले Swara Hindi Voice Note
-                    let voiceScript = `नमस्ते! प्रिय अभिभावक, जे आर डी पब्लिक स्कूल मरुई में आपके प्रिय बच्चे ${studentNameClean} की कुल ${paidAmount} रुपये फीस सफलतापूर्वक जमा कर ली गई है। ${voiceBreakdownText}डिजिटल रसीद एवं बहीखाता विवरण संदेश में नीचे संलग्न है। धन्यवाद!`;
+                    // 2️⃣ Swara Hindi Voice Note
+                    const voiceScript = `नमस्ते! आदरणीय अभिभावक जी, जे.आर.डी. पब्लिक स्कूल मरुई में आपके पाल्य ${studentNameClean} की कुल ${paidAmount} रुपये फीस सफलतापूर्वक जमा कर ली गई है। ${voiceBreakdownText}डिजिटल रसीद नीचे संलग्न है। धन्यवाद!`;
                     const audioBuffer = await generateHindiVoiceNote(voiceScript);
                     if (audioBuffer) {
                         await sock.sendMessage(jid, { audio: audioBuffer, mimetype: 'audio/ogg; codecs=opus', ptt: true });
-                        await new Promise(res => setTimeout(res, 1200));
                     }
 
-                   // 2️⃣ उसके ठीक नीचे Official A4 PDF + Breakdown Text Caption
-                    await sendFeePdfReceipt(jid, item, textToSend);
+                    // 3️⃣ Official A4 PDF Receipt (2-line caption: Amount + Receipt ID)
+                    await new Promise(res => setTimeout(res, 1200));
+                    await sendFeePdfReceipt(jid, item);
                 }
 
-                // 🎯 D. TEACHER WELCOME (TEXT + SWARA AI VOICE + 100% BRANDED OFFICIAL JOINING LETTER PDF)
+                // 🎯 D. TEACHER WELCOME (TEXT + SWARA AI VOICE + 100% BRANDED OFFICIAL JOINING LETTER PDF)
                 else if (item.type === 'TEACHER_WELCOME' || item.action === 'save_teacher') {
                     // 1. टेक्स्ट मैसेज भेजें
                     if (item.message && item.message.trim().length > 0) {
@@ -4012,14 +4020,15 @@ app.post('/enqueue-message', (req, res) => {
         upiLink: body.upiLink || '',
         qrUrl: body.qrUrl || '',
        imageBase64: body.imageBase64 || '',
-      date: body.date || '',
-       timestamp: body.timestamp || '',
+        date: body.date || '',
+        timestamp: body.timestamp || '',
         details: body.details || '',
         breakdown: Array.isArray(body.breakdown) ? body.breakdown : []
-    });
-    saveQueueToDisk();
-    processQueue();
-    return res.status(200).json({ status: 'queued', queue_length: messageQueue.length });
+    });
+  saveQueueToDisk();
+    processQueue();
+
+    return res.status(200).json({ status: 'queued', queue_length: messageQueue.length });
 });
 // 🚀 ENTERPRISE BULK QUEUE: Poori class ka marks data ek sath lekar memory queue me daalega
 app.post('/enqueue-bulk-marks', (req, res) => {
